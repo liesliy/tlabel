@@ -135,6 +135,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `compliance_level` 仍由基类兜底为 `L1`。同类问题全仓库只剩这两处，已加
   `tests/unit/test_adapter_invalid_tristate.py` 锁住。
 
+## [0.25.2] - 2026-12-01
+
+重新打包发布，源码与 0.25.1 逐字节一致，无功能变化、无 API 变化。
+
+0.25.1 的 wheel 与 sdist 中 `tlabel/viewer/templates.py` 被截断在 92 KiB
+（94208 字节）处并以 NUL 填充至原长度，导入 `tlabel.viewer` 直接抛
+`SyntaxError: source code string cannot contain null bytes`，整个 viewer 子包不可用。
+仓库内文件完好，问题出在构建时从挂载卷读取大文件被截断。0.25.2 在独立工作树
+重新构建，全包 63 个 `.py` 文件经 NUL 扫描为零。
+
+请使用 0.25.2，不要安装 0.25.1。
+
 ## [0.25.1] - 2026-12-01
 
 补丁版。仅修一个渲染崩溃，无 API 变更、无字段变更、无迁移动作。
