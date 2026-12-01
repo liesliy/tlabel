@@ -134,6 +134,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `confidence=0.0`：未实现被表达成"确定没有"。改为全部 `None`，
   `compliance_level` 仍由基类兜底为 `L1`。同类问题全仓库只剩这两处，已加
   `tests/unit/test_adapter_invalid_tristate.py` 锁住。
+
+## [0.25.1] - 2026-12-01
+
+补丁版。仅修一个渲染崩溃，无 API 变更、无字段变更、无迁移动作。
+
+### Fixed
+
 - 批处理面板渲染崩溃：`viewer/batch_panel.py` 的质量分单元格写成
   `{quality:.1f if quality else '-'}`，format spec 里塞了 `if` 表达式，被解析成
   非法格式说明符。只要有 episode 数据进入渲染就抛 `ValueError`，
