@@ -134,6 +134,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `confidence=0.0`：未实现被表达成"确定没有"。改为全部 `None`，
   `compliance_level` 仍由基类兜底为 `L1`。同类问题全仓库只剩这两处，已加
   `tests/unit/test_adapter_invalid_tristate.py` 锁住。
+- 批处理面板渲染崩溃：`viewer/batch_panel.py` 的质量分单元格写成
+  `{quality:.1f if quality else '-'}`，format spec 里塞了 `if` 表达式，被解析成
+  非法格式说明符。只要有 episode 数据进入渲染就抛 `ValueError`，
+  `BatchProcessor.review()` 返回的批处理面板整体不可用。该错误自 0.23.1 起
+  存在，0.23.1 / 0.24.x / 0.25.0 均受影响。改为
+  `{(f"{quality:.1f}" if quality else "-")}`，并补
+  `test_batch_panel_quality_cell_no_crash` 锁住有值与缺失两条分支。
 
 ## [0.25.0] - 2026-11-12
 

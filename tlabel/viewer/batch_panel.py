@@ -161,7 +161,7 @@ class TLabelBatchPanel:
               <td style="padding:6px 10px;text-align:right;">{ep.get('frames', 0)}</td>
               <td style="padding:6px 10px;text-align:right;">{ep.get('duration_s', 0)}</td>
               <td style="padding:6px 10px;">{ep.get('sensor', '-')}</td>
-              <td style="padding:6px 10px;text-align:right;font-weight:600;color:#e85d75;">{quality:.1f if quality else '-'}</td>
+              <td style="padding:6px 10px;text-align:right;font-weight:600;color:#e85d75;">{(f"{quality:.1f}" if quality else "-")}</td>
               <td style="padding:6px 10px;text-align:center;"><span style="background:{gcolor};color:#fff;padding:1px 8px;border-radius:4px;font-weight:700;font-size:11px;">{grade}</span></td>
               <td style="padding:6px 10px;text-align:right;">{ep.get('modified', 0)}</td>
             </tr>""")

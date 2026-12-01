@@ -445,3 +445,28 @@ class TestI18n:
             "Frame detail should use i18n t() function"
         assert "t('detail.slip')" in html or "t(\"detail.slip\")" in html, \
             "Frame detail slip should use i18n"
+
+
+
+def test_batch_panel_quality_cell_no_crash():
+    """质量分单元格：有值保留一位小数，无值或缺字段显示占位符，不得抛异常。
+
+    回归用例：0.25.0 曾写成 {quality:.1f if quality else '-'}，format spec
+    非法，只要有 episode 数据渲染就抛 ValueError，批处理面板整体不可用。
+    """
+    from tlabel.viewer.batch_panel import TLabelBatchPanel
+
+    panel = TLabelBatchPanel.__new__(TLabelBatchPanel)
+    panel.lang = "zh-CN"
+
+    html = panel._episode_rows_html([
+        {"file": "a.json", "frames": 10, "duration_s": 1.0, "sensor": "x",
+         "quality": 90.14, "grade": "A", "modified": 0},
+        {"file": "b.json", "frames": 10, "duration_s": 1.0, "sensor": "x",
+         "quality": 0, "grade": "-", "modified": 0},
+        {"file": "c.json", "frames": 10, "duration_s": 1.0, "sensor": "x",
+         "grade": "-", "modified": 0},
+    ])
+
+    assert ">90.1<" in html, "\u8d28\u91cf\u5206\u5e94\u4fdd\u7559\u4e00\u4f4d\u5c0f\u6570"
+    assert html.count(">-<") >= 2, "\u7f3a\u5931\u65f6\u5e94\u663e\u793a\u5360\u4f4d\u7b26"
