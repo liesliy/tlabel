@@ -4,6 +4,20 @@ All notable changes to the TLabel project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [0.25.1] - 2026-12-01
+
+补丁版。仅修一个渲染崩溃，无 API 变更、无字段变更、无迁移动作。
+
+### Fixed
+
+- 批处理面板渲染崩溃：`viewer/batch_panel.py` 的质量分单元格写成
+  `{quality:.1f if quality else '-'}`，format spec 里塞了 `if` 表达式，被解析成
+  非法格式说明符。只要有 episode 数据进入渲染就抛 `ValueError`，
+  `BatchProcessor.review()` 返回的批处理面板整体不可用。该错误自 0.23.1 起
+  存在，0.23.1 / 0.24.x / 0.25.0 均受影响。改为
+  `{(f"{quality:.1f}" if quality else "-")}`，并补
+  `test_batch_panel_quality_cell_no_crash` 锁住有值与缺失两条分支。
+
 ## [0.25.0] - 2026-11-12
 
 流式改造：适配器不再把整段触觉视频读进内存。**不是 breaking change**——`load()` 的签名与返回值逐字段不变，新增参数全部带默认值，原有 12 个适配器的现有调用代码一行都不用改。
