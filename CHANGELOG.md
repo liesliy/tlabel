@@ -4,7 +4,7 @@ All notable changes to the TLabel project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-## [Unreleased]
+## [0.25.3] - 2026-12-02
 
 **技术债清零：缺失值不再被静默填成 0.0，代理值不再冒充 SI 单位。BREAKING。**
 
@@ -96,6 +96,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   所以值错了 50 倍、测试依然全绿——存在性断言证明不了数值正确性，这是本次
   阶段 6 复核里最典型的一例。现已补上单位回归测试并加强 v17 e2e 的断言。
 
+### Removed
+
+- **公开仓库与发布包里的内部工作产物**：`paper/`、`docs/ROADMAP_industrial_datasets.md`、
+  `docs/_env_snapshot.md`、`docs/adapter-principles.md`、`scripts/check_env.py`、
+  `scripts/check_package_contents.py`。
+
+  这些文件是本地/云端工作流的产物，对公开读者无价值，且包含内部绝对路径、
+  本地主机名、工程成本测算与论文占位符。0.25.0–0.25.2 的 sdist 曾包含其中
+  三份，本版起不再包含。`.gitignore` 已加规则防止再次入库。
+- **`docs/TLabel_Design_Document.md`**：与 `docs/DESIGN.md` 是同一文档的两个版本
+  （v2.2 vs v2.1）。已把 v2.2 内容合并进 `docs/DESIGN.md`，删除重复文件；其中
+  「论文叙事指南」「社区沟通话术」两章属内部材料，未随文档保留。
+
 ### Added
 
 - **`tlabel/v3/` —— Schema V3.0 参考实现**：`schema.py`（数据类与序列化）、
@@ -144,6 +157,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `confidence=0.0`：未实现被表达成"确定没有"。改为全部 `None`，
   `compliance_level` 仍由基类兜底为 `L1`。同类问题全仓库只剩这两处，已加
   `tests/unit/test_adapter_invalid_tristate.py` 锁住。
+- `univtac` 的 `contact_centroid` 纵坐标恒为 `0.0`：三处「算不出就填零」叠加——
+  `core/schema.py` 的 `from_tlabel_v1` 只拿到 `centroid_x` 时补 `[x, 0.0]`；
+  `extract_schema` 的 dict 分支读不到 `sensor_specific` 里的 `centroid_y`；
+  `_compute_centroid` 在掩码全空时返回原点。真实 57 帧数据此前 `y` 恒 `0.0`，
+  修复后 `y ∈ [118.24, 120.75]`。`from_tlabel_v1` 那处影响所有走 v1 映射的适配器，
+  现改为「两个分量齐才组点」。
+- `tests/test_v18_real_hdf5.py` 自身跑不完：`main()` 里 `real_data = None` 是局部
+  变量，嵌套函数用 `global` 赋值写到了模块级，下游标注测试全部拿到 `None`。
+  改 `nonlocal` 后 18 项检查全通过。同时把「数据在场但检查失败 → `pytest.skip`」
+  改成 `assert`——此前「有数据且跑挂」和「没数据」在 CI 里长得一样。
+- **29 个测试函数是假绿**：断言包在 `try/except` 里，失败只记日志不抛，pytest
+  永远绿。`test_v17_e2e.py`（10 个）、`test_v18_detect_image_shape.py`（8 个）、
+  `test_v18_annotation_vis.py`（11 个）已加 `_assert_no_issues` 装饰器把失败
+  传播给 pytest。`test_v17_e2e.py` 的 `main()` 还引用了不存在的
+  `test_5_export_dual_mode`，退出码仍是 0——该文件自 v0.17 改名起就没真正跑过。
+  修好后暴露的 3 处失败均是用例过时（常量合并、JSON 键移除、旧格式构造方式
+  已删除），已按当前契约重写。
 
 ## [0.25.2] - 2026-12-01
 
