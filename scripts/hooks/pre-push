@@ -1,0 +1,52 @@
+#!/bin/sh
+# pre-push 闸门：push 之前拦一次。
+#
+# 启用方式（每个克隆各做一次）：
+#   git config core.hooksPath scripts/hooks
+#
+# 为什么要有这层：发版规范里的 release_gate.py 靠人记得跑，
+# 但只要有一次忘了，内部文件就进了公开历史、删不干净。
+# 这层不依赖记忆。
+
+set -e
+
+ROOT=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$ROOT" || exit 0
+
+# 没有 python3 就不拦（宁可放过，也不要让 hook 本身挡住正常推送）
+command -v python3 >/dev/null 2>&1 || {
+    echo "[pre-push] 未找到 python3，跳过内容闸门" >&2
+    exit 0
+}
+
+[ -f scripts/release_gate.py ] || {
+    echo "[pre-push] 未找到 scripts/release_gate.py，跳过内容闸门" >&2
+    exit 0
+}
+
+# 基线：优先 origin/main，没有就退回最近 50 个 commit
+if git rev-parse --verify origin/main >/dev/null 2>&1; then
+    BASE=origin/main
+else
+    BASE=$(git rev-list --max-count=50 HEAD 2>/dev/null | tail -1)
+    [ -n "$BASE" ] || exit 0
+    BASE="$BASE^"
+fi
+
+echo "[pre-push] 扫描 $BASE..HEAD 之间新增过的文件" >&2
+
+if ! python3 scripts/release_gate.py --git "$BASE"; then
+    cat >&2 <<'EOF'
+
+[pre-push] 拦截：上面这些文件没有登记在公开白名单里。
+
+  - 要公开  -> 加进 scripts/release_gate.py 的 PUBLIC_DOCS / 白名单，并同步 MANIFEST.in
+  - 不公开  -> 从仓库移出（git rm --cached），归档到内部目录
+
+  "加了又删"也不行：只要进过 git 历史，推上去就是公开的。
+  确需跳过（比如误报）用：git push --no-verify
+EOF
+    exit 1
+fi
+
+exit 0

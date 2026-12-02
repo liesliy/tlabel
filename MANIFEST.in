@@ -5,7 +5,25 @@ include MIGRATION.md
 include VERSION
 recursive-include tlabel/scenarios *.yaml
 recursive-include tlabel/demo_data *.json
-recursive-include docs *.md
 recursive-include schema *.json
+
+# docs/ 逐项登记，不用 recursive-include。
+# recursive-include docs *.md 会把 docs 下任何一个新增的 md 自动打进包，
+# 加文件的人不需要做任何决定 —— 这正是内部文档反复混进 sdist 的原因。
+# 新增文档时必须在这里加一行，这个动作就是一次"要不要公开"的决策。
+# 同时要到 scripts/release_gate.py 的 PUBLIC_DOCS 登记，两处必须一致。
+include docs/DESIGN.md
+include docs/annotation-spec.md
+include docs/robomind_tashan_data_annotation.md
+include docs/tlabel-format.md
+include docs/whitepaper.md
+include docs/spec/README.md
+include docs/spec/tlabel-spec-v1.md
+include docs/tutorial-daimon.md
+include docs/tutorial-gelsight.md
+include docs/tutorial-grabette.md
+include docs/tutorial-paxini.md
+include docs/tutorial-sharpadex.md
+
 prune docs/internal
 prune internal-docs
