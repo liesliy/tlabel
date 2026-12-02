@@ -317,19 +317,18 @@ def main():
 
 
 def test_real_hdf5_integration():
-    """Pytest entry point: skip gracefully when the real HDF5 files are absent.
+    """Pytest entry point: skip when the real HDF5 files are absent, fail otherwise.
 
-    This module is a standalone legacy script (v0.18 era API); when the data
-    is present we execute it but skip on internal failures, since those
-    reflect the script's own API drift rather than the current tlabel code.
-    The adapter-level coverage for this data lives in tests/unit/.
+    数据不在时 skip 是对的（CI 没有这份 44MB 的真实数据）。
+    但数据在场、检查却失败时必须真红——2026-12-02 之前这里写的是
+    `pytest.skip(...)`，于是「有数据且跑挂了」和「没数据」在 CI 里长得一样，
+    这 5 格 real-data-tested 证据实际没有任何 CI 保障。
     """
     import pytest
     if not (os.path.exists(HDF5_PATH_0) and os.path.exists(HDF5_PATH_1)):
         pytest.skip("Real UniVTAC HDF5 data not available: " + HDF5_DIR)
     failed = main()
-    if failed:
-        pytest.skip(f"Legacy v0.18 real-HDF5 script reports {failed} stale checks")
+    assert failed == 0, f"真实 HDF5 集成检查有 {failed} 项失败（数据在场，不能算 skip）"
 
 
 if __name__ == '__main__':

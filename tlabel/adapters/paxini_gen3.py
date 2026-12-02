@@ -15,7 +15,7 @@ PaXini GEN3 实时传感器适配器 — 通过PaXini SDK读取GEN3系列传感�
                                    normal_field_variance (空间方差)
   contact_mask (H,W bool)        →  contact (any True → 1.0)
                                    contact_area (激活比例)
-  total_force_n (float)          →  force_magnitude, force_peak (归一化)
+  total_force_n (float, N)       →  force_magnitude (N), force_peak (压力图归一化)
   contact_centroid (row,col)     →  centroid_x (归一化到0-1)
   in_contact (bool)              →  contact 辅助确认
   timestamp_ns (int)             →  timestamp_s
@@ -591,7 +591,11 @@ class PaxiniGen3Adapter(SensorAdapterBase):
         # ── 基础接触特征 ──
         contact = 1.0 if (in_contact or contact_mask.any()) else 0.0
         deform_mag = float(pressure_map_norm.mean())
-        force_mag = min(float(total_force_n) / 50.0, 1.0)  # 归一化: ~50N 为满量程
+        # force_magnitude 的 schema 契约是「法向力(N)」，SDK 给的 total_force_n
+        # 本来就是标定牛顿值，没有理由再除以 50 归一化——那会让 5N 变成 0.1，
+        # 和其他 adapter（gelsight ‖F‖、touchd √(fx²+fy²+fz²)、xela norm(total)、
+        # sharpadex 均为牛顿值）差 50 倍，跨传感器聚合直接失去意义。
+        force_mag = float(total_force_n)
         force_peak = min(float(pressure_map_norm.max()), 1.0)
 
         # 接触面积: SDK 提供 mm², 归一化为激活比例

@@ -86,6 +86,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `gelsight` 的 `force_magnitude` **不受影响**：该数据集本身带标定力向量，
   取模长是真实牛顿值，属于合规的真力数据。
 
+- **`paxini_gen3` 的 `force_magnitude` 改为输出牛顿值**：SDK 给的
+  `total_force_n` 本来就是标定牛顿值，此前却 `min(total_force_n / 50.0, 1.0)`
+  归一化到 [0,1]——5N 变成 0.1，超过 50N 还被截断成 1.0。而 `gelsight`（‖F‖）、
+  `touchd`（√(fx²+fy²+fz²)）、`xela`（norm(total)）、`sharpadex` 都给牛顿值，
+  同一字段跨适配器差 50 倍，聚合统计与跨传感器训练特征全部失真。
+
+  该格此前在证据矩阵里唯一的断言是 `assert schema.force_magnitude is not None`，
+  所以值错了 50 倍、测试依然全绿——存在性断言证明不了数值正确性，这是本次
+  阶段 6 复核里最典型的一例。现已补上单位回归测试并加强 v17 e2e 的断言。
+
 ### Added
 
 - **`tlabel/v3/` —— Schema V3.0 参考实现**：`schema.py`（数据类与序列化）、

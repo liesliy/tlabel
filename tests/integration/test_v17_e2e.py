@@ -461,6 +461,10 @@ def test_3_adapters_extract_schema():
         assert schema.compliance_level == "L2", f"paxini_gen3 应为 L2, got {schema.compliance_level}"
         assert schema.force_vector is None, "L2 适配器 force_vector 应为 None"
         assert schema.force_magnitude is not None, "应有 force_magnitude"
+        # 单位回归：schema 契约是「法向力(N)」，入参 5.0N 就应输出 5.0。
+        # 旧实现输出 0.1（除以 50 归一化），这里锁死。
+        assert abs(schema.force_magnitude - 5.0) < 1e-9, \
+            f"force_magnitude 应为 5.0N, got {schema.force_magnitude}"
         record_test("3.1 paxini_gen3 extract_schema", True,
                      f"L2, force_mag={schema.force_magnitude}, force_vec=None")
     except Exception as e:
