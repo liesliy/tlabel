@@ -12,6 +12,7 @@ v0.18 #3: detect_image_shape() 单元测试
   - tlabel_to_lerobot: image_shape / adapter 参数集成
 """
 
+import functools
 import sys
 import os
 import json
@@ -42,11 +43,31 @@ def record_test(test_name: str, passed: bool, details: str):
     if not passed:
         issues_found.append(f"{test_name}: {details}")
 
+def _assert_no_issues(fn):
+    """把 record_test 记录的失败真正传播给 pytest。
+
+    这些测试的断言写在 try 块里，失败被 except 吞掉，只留下 record_test(False)；
+    pytest 看到函数正常返回就判通过，于是整组测试永远是绿的（2026-12-02 实测：
+    在 try 内注入 assert False，pytest 仍报 10 passed）。
+    这个装饰器在函数结束时把「本函数新增的失败」抛成 AssertionError。
+    """
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        before = len(issues_found)
+        fn(*args, **kwargs)
+        new = issues_found[before:]
+        if new:
+            raise AssertionError(
+                f"{len(new)} 项检查失败：\n  " + "\n  ".join(new)
+            )
+    return wrapper
+
 
 # ============================================================================
 # Test 1: 基类默认行为
 # ============================================================================
 
+@_assert_no_issues
 def test_base_class_defaults():
     """测试基类 detect_image_shape() 默认返回 None"""
     print("\n[Test 1] 基类默认行为")
@@ -130,6 +151,7 @@ def test_base_class_defaults():
 # Test 2: GelSight 适配器
 # ============================================================================
 
+@_assert_no_issues
 def test_gelsight_detect():
     """测试 GelSightAdapter.detect_image_shape()"""
     print("\n[Test 2] GelSight 适配器")
@@ -167,6 +189,7 @@ def test_gelsight_detect():
 # Test 3: PaXini GEN3 适配器
 # ============================================================================
 
+@_assert_no_issues
 def test_paxini_detect():
     """测试 PaxiniGen3Adapter.detect_image_shape()"""
     print("\n[Test 3] PaXini GEN3 适配器")
@@ -192,6 +215,7 @@ def test_paxini_detect():
 # Test 4: ToucHD 适配器
 # ============================================================================
 
+@_assert_no_issues
 def test_touchd_detect():
     """测试 ToucHDAdapter.detect_image_shape()"""
     print("\n[Test 4] ToucHD 适配器")
@@ -217,6 +241,7 @@ def test_touchd_detect():
 # Test 5: VTouch 适配器
 # ============================================================================
 
+@_assert_no_issues
 def test_vtouch_detect():
     """测试 VTouchAdapter.detect_image_shape()"""
     print("\n[Test 5] VTouch 适配器")
@@ -242,6 +267,7 @@ def test_vtouch_detect():
 # Test 6: LeRobot converter - detect_image_shape_for_lerobot()
 # ============================================================================
 
+@_assert_no_issues
 def test_lerobot_detect():
     """测试 detect_image_shape_for_lerobot() 工具函数"""
     print("\n[Test 6] LeRobot converter detect_image_shape_for_lerobot()")
@@ -294,6 +320,7 @@ def test_lerobot_detect():
 # Test 7: tlabel_to_lerobot 集成 image_shape / adapter
 # ============================================================================
 
+@_assert_no_issues
 def test_tlabel_to_lerobot_image_shape():
     """测试 tlabel_to_lerobot() 的 image_shape 和 adapter 参数"""
     print("\n[Test 7] tlabel_to_lerobot image_shape 集成")
@@ -398,6 +425,7 @@ def test_tlabel_to_lerobot_image_shape():
 # Test 8: 返回值类型验证
 # ============================================================================
 
+@_assert_no_issues
 def test_return_types():
     """测试所有 detect_image_shape() 返回类型正确"""
     print("\n[Test 8] 返回值类型验证")

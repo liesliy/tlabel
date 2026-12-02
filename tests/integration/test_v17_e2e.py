@@ -15,6 +15,7 @@ TLabel v0.17 Phase 1-3 全流程端到端测试
   Test 10: 端到端流水线 (适配器 → validate → predict → quality → export)
 """
 
+import functools
 import sys
 import os
 import json
@@ -46,6 +47,25 @@ def record_test(test_name: str, passed: bool, details: str):
     print(f"  {status} {test_name}: {details}")
     if not passed:
         issues_found.append(f"{test_name}: {details}")
+
+def _assert_no_issues(fn):
+    """把 record_test 记录的失败真正传播给 pytest。
+
+    这些测试的断言写在 try 块里，失败被 except 吞掉，只留下 record_test(False)；
+    pytest 看到函数正常返回就判通过，于是整组测试永远是绿的（2026-12-02 实测：
+    在 try 内注入 assert False，pytest 仍报 10 passed）。
+    这个装饰器在函数结束时把「本函数新增的失败」抛成 AssertionError。
+    """
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        before = len(issues_found)
+        fn(*args, **kwargs)
+        new = issues_found[before:]
+        if new:
+            raise AssertionError(
+                f"{len(new)} 项检查失败：\n  " + "\n  ".join(new)
+            )
+    return wrapper
 
 
 # ============================================================================
@@ -107,13 +127,18 @@ def make_schema_v2_instance(contact=True, force_magnitude=0.5, force_vector=None
 
 
 def make_legacy_frame(frame_idx=0, contact=1.0, **kwargs) -> "TLabelFrame":
-    """构造旧格式 TLabelFrame (只有 tlabel_v2 dict，无 schema_v2)"""
+    """构造最小 schema_v2 帧。
+
+    注：v0.17 起 TLabelFrame 不再接受 tlabel_v2 dict（Breaking Change），
+    旧的「无 schema_v2 帧」在 API 层面已不可构造。这里保留函数名与调用点，
+    改为构造只有必需字段的最小 schema_v2 帧，用于覆盖「最小合法帧」路径。
+    """
     from tlabel.core.types import TLabelFrame
-    v2_dict = make_legacy_v2_dict(contact=contact, **kwargs)
+    schema_v2 = make_schema_v2_instance(contact=contact > 0.5, **kwargs)
     return TLabelFrame(
         frame_idx=frame_idx,
         timestamp_s=frame_idx * 0.033,
-        tlabel_v2=v2_dict,
+        schema_v2=schema_v2,
         manipulation_phase="stable_contact" if contact > 0.5 else "idle",
         confidence=0.9,
     )
@@ -123,7 +148,6 @@ def make_new_frame(frame_idx=0, contact=True, compliance_level="L2",
                     force_vector=None, **kwargs) -> "TLabelFrame":
     """构造新格式 TLabelFrame (带 schema_v2)"""
     from tlabel.core.types import TLabelFrame
-    v2_dict = make_legacy_v2_dict(contact=1.0 if contact else 0.0, **kwargs)
     schema_v2 = make_schema_v2_instance(
         contact=contact, compliance_level=compliance_level,
         force_vector=force_vector, **kwargs
@@ -131,10 +155,9 @@ def make_new_frame(frame_idx=0, contact=True, compliance_level="L2",
     return TLabelFrame(
         frame_idx=frame_idx,
         timestamp_s=frame_idx * 0.033,
-        tlabel_v2=v2_dict,
+        schema_v2=schema_v2,
         manipulation_phase="grasp" if contact else "pre_contact",
         confidence=0.9,
-        schema_v2=schema_v2,
     )
 
 
@@ -183,6 +206,7 @@ def make_new_tlabel_data(n_frames=20, compliance_level="L2",
 # Test 1: Schema V2 基础
 # ============================================================================
 
+@_assert_no_issues
 def test_1_schema_v2_basic():
     print("\n" + "=" * 60)
     print("Test 1: Schema V2 基础")
@@ -319,6 +343,7 @@ def test_1_schema_v2_basic():
 # Test 2: TLabelFrame + TLabelData 集成
 # ============================================================================
 
+@_assert_no_issues
 def test_2_frame_data_integration():
     print("\n" + "=" * 60)
     print("Test 2: TLabelFrame + TLabelData 集成")
@@ -347,13 +372,17 @@ def test_2_frame_data_integration():
     except Exception as e:
         record_test("2.2 带schema_v2的TLabelData", False, str(e))
 
-    # 2.3 旧格式TLabelFrame不报错
+    # 2.3 最小 schema_v2 帧可构造
+    # 注：v0.17 Breaking Change 后「无 schema_v2 的帧」在 API 层面已不存在，
+    # 原用例断言的 schema_v2 is None 永远为 False。改为覆盖「只有必需字段的最小帧」。
     try:
-        frame_legacy = make_legacy_frame(frame_idx=0, contact=1.0)
-        assert frame_legacy.schema_v2 is None, "旧格式 frame.schema_v2 应为 None"
-        record_test("2.3 旧格式Frame不报错", True, "schema_v2=None，无异常")
+        frame_min = make_legacy_frame(frame_idx=0, contact=1.0)
+        assert frame_min.schema_v2 is not None, "最小帧也应带 schema_v2"
+        assert frame_min.frame_idx == 0
+        assert frame_min.schema_v2.contact is True
+        record_test("2.3 最小schema_v2帧可构造", True, "schema_v2 非空，必需字段齐")
     except Exception as e:
-        record_test("2.3 旧格式Frame不报错", False, str(e))
+        record_test("2.3 最小schema_v2帧可构造", False, str(e))
 
     # 2.4 to_dict 新格式序列化
     try:
@@ -404,6 +433,7 @@ def test_2_frame_data_integration():
 # Test 3: 适配器 extract_schema()
 # ============================================================================
 
+@_assert_no_issues
 def test_3_adapters_extract_schema():
     print("\n" + "=" * 60)
     print("Test 3: 适配器 extract_schema()")
@@ -561,6 +591,7 @@ def test_3_adapters_extract_schema():
 # Test 4: CLI 校验
 # ============================================================================
 
+@_assert_no_issues
 def test_4_cli_validation():
     print("\n" + "=" * 60)
     print("Test 4: CLI 校验")
@@ -641,6 +672,7 @@ def test_4_cli_validation():
 # Test 5: 导出 (Schema V2 only, v0.17+)
 # ============================================================================
 
+@_assert_no_issues
 def test_5_export_v2():
     print("\n" + "=" * 60)
     print("Test 5: 导出 (Schema V2)")
@@ -716,11 +748,17 @@ def test_5_export_v2():
             export_data(data, json_path, format="json")
             with open(json_path, "r") as f:
                 loaded = json.load(f)
-            assert "metadata" in loaded, "JSON应含metadata"
+            # v0.17 后期 JSON 结构重构：metadata 拆成平铺的 schema_version_v2 /
+            # tlabel_dimensions_v2 / feature_names_v2 等顶层键，不再有 metadata 包裹
             assert "frames" in loaded, "JSON应含frames"
-            sv = loaded.get("metadata", {}).get("schema_version", "")
-            assert sv == "v2", f"schema_version 应为 v2, got {sv}"
-            record_test("5.4 JSON导出", True, f"schema_version={sv}")
+            assert str(loaded.get("schema_version_v2")) == "2.1", \
+                f"schema_version_v2 应为 '2.1', got {loaded.get('schema_version_v2')!r}"
+            assert loaded.get("tlabel_dimensions_v2") == 14, \
+                f"应为14维, got {loaded.get('tlabel_dimensions_v2')}"
+            assert len(loaded.get("feature_names_v2", [])) == 14, "feature_names_v2 应有14项"
+            assert "capabilities" in loaded, "JSON应含capabilities"
+            record_test("5.4 JSON导出", True,
+                        f"v2.1 / 14维 / {len(loaded['frames'])}帧")
     except Exception as e:
         record_test("5.4 JSON导出", False, str(e))
 
@@ -729,6 +767,7 @@ def test_5_export_v2():
 # Test 6: 质量评分
 # ============================================================================
 
+@_assert_no_issues
 def test_6_quality_score():
     print("\n" + "=" * 60)
     print("Test 6: 质量评分")
@@ -798,6 +837,7 @@ def test_6_quality_score():
 # Test 7: 预测引擎
 # ============================================================================
 
+@_assert_no_issues
 def test_7_predict_engine():
     print("\n" + "=" * 60)
     print("Test 7: 预测引擎")
@@ -853,6 +893,7 @@ def test_7_predict_engine():
 # Test 8: 数据增强
 # ============================================================================
 
+@_assert_no_issues
 def test_8_augmentation():
     print("\n" + "=" * 60)
     print("Test 8: 数据增强")
@@ -880,29 +921,29 @@ def test_8_augmentation():
     except Exception as e:
         record_test("8.2 22列矩阵增强", False, str(e))
 
-    # 8.3 force_scale 自动检测格式
+    # 8.3 force_scale 只缩放力维度
+    # 注：SCHEMA_V2_FORCE_INDICES / LEGACY_FORCE_INDICES 已合并为统一的
+    # FORCE_DIM_INDICES = [3,4,5,6]（force_magnitude, force_x, force_y, force_z），
+    # force_scale 不再按列数切换索引表。
     try:
-        from tlabel.augment.transforms import force_scale, SCHEMA_V2_FORCE_INDICES, LEGACY_FORCE_INDICES
+        from tlabel.augment.transforms import force_scale, FORCE_DIM_INDICES
 
-        # 16列 → Schema V2 索引
-        features_16 = np.ones((10, 16), dtype=np.float32)
-        scaled_16 = force_scale(features_16, factor_range=(2.0, 2.0), seed=42)
-        # force_magnitude(3), force_x(4), force_y(5), force_z(6) 应被缩放
-        for idx in SCHEMA_V2_FORCE_INDICES:
-            if idx < 16:
-                assert scaled_16[0, idx] == 2.0, \
-                    f"16列: force_idx={idx} 应被缩放为 2.0, got {scaled_16[0, idx]}"
+        assert FORCE_DIM_INDICES == [3, 4, 5, 6], \
+            f"力维度索引应为 [3,4,5,6], got {FORCE_DIM_INDICES}"
 
-        # 22列 → Legacy 索引
-        features_22 = np.ones((10, 22), dtype=np.float32)
-        scaled_22 = force_scale(features_22, factor_range=(2.0, 2.0), seed=42)
-        for idx in LEGACY_FORCE_INDICES:
-            if idx < 22:
-                assert scaled_22[0, idx] == 2.0, \
-                    f"22列: force_idx={idx} 应被缩放为 2.0, got {scaled_22[0, idx]}"
+        for n_cols in (16, 22):
+            features = np.ones((10, n_cols), dtype=np.float32)
+            scaled = force_scale(features, factor_range=(2.0, 2.0), seed=42)
+            for idx in FORCE_DIM_INDICES:
+                assert scaled[0, idx] == 2.0, \
+                    f"{n_cols}列: force_idx={idx} 应被缩放为 2.0, got {scaled[0, idx]}"
+            non_force = [i for i in range(n_cols) if i not in FORCE_DIM_INDICES]
+            for idx in non_force:
+                assert scaled[0, idx] == 1.0, \
+                    f"{n_cols}列: 非力维度 idx={idx} 不应被缩放, got {scaled[0, idx]}"
 
-        record_test("8.3 force_scale格式自动检测", True,
-                     f"16列用V2索引, 22列用Legacy索引")
+        record_test("8.3 force_scale只缩放力维度", True,
+                     f"16/22列均按 FORCE_DIM_INDICES={FORCE_DIM_INDICES} 缩放")
     except Exception as e:
         record_test("8.3 force_scale格式自动检测", False, str(e))
 
@@ -927,6 +968,7 @@ def test_8_augmentation():
 # Test 9: 转换器
 # ============================================================================
 
+@_assert_no_issues
 def test_9_converter():
     print("\n" + "=" * 60)
     print("Test 9: 转换器")
@@ -1013,6 +1055,7 @@ def test_9_converter():
 # Test 10: 端到端流水线
 # ============================================================================
 
+@_assert_no_issues
 def test_10_e2e_pipeline():
     print("\n" + "=" * 60)
     print("Test 10: 端到端流水线")
@@ -1142,7 +1185,7 @@ def main():
         test_2_frame_data_integration,
         test_3_adapters_extract_schema,
         test_4_cli_validation,
-        test_5_export_dual_mode,
+        test_5_export_v2,
         test_6_quality_score,
         test_7_predict_engine,
         test_8_augmentation,
@@ -1219,8 +1262,10 @@ def main():
         print(f"\n发现的问题 ({len(issues_found)}):")
         for issue in issues_found:
             print(f"  - {issue}")
+        sys.exit(1)
     else:
         print("\n发现的问题: 无")
+        sys.exit(0)
 
 
 if __name__ == "__main__":

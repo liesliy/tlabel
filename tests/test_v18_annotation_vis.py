@@ -21,6 +21,7 @@ v0.18 #4 + #5: Primitive/Event 标注集成 + 触觉可视化 测试
   - frame_animation(): 动画
 """
 
+import functools
 import sys
 import os
 import math
@@ -47,6 +48,25 @@ def record_test(test_name: str, passed: bool, details: str):
     print(f"  {status} {test_name}: {details}")
     if not passed:
         issues_found.append(f"{test_name}: {details}")
+
+def _assert_no_issues(fn):
+    """把 record_test 记录的失败真正传播给 pytest。
+
+    这些测试的断言写在 try 块里，失败被 except 吞掉，只留下 record_test(False)；
+    pytest 看到函数正常返回就判通过，于是整组测试永远是绿的（2026-12-02 实测：
+    在 try 内注入 assert False，pytest 仍报 10 passed）。
+    这个装饰器在函数结束时把「本函数新增的失败」抛成 AssertionError。
+    """
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        before = len(issues_found)
+        fn(*args, **kwargs)
+        new = issues_found[before:]
+        if new:
+            raise AssertionError(
+                f"{len(new)} 项检查失败：\n  " + "\n  ".join(new)
+            )
+    return wrapper
 
 
 # ============================================================================
@@ -116,6 +136,7 @@ def make_test_data(num_frames: int = 20, with_contact: bool = True):
 # Test 1: validate_annotations()
 # ============================================================================
 
+@_assert_no_issues
 def test_validate_annotations():
     """测试标注校验"""
     print("\n[Test 1] validate_annotations()")
@@ -164,6 +185,7 @@ def test_validate_annotations():
 # Test 2: annotate_from_taxonomy()
 # ============================================================================
 
+@_assert_no_issues
 def test_annotate_from_taxonomy():
     """测试批量 taxonomy 预标注"""
     print("\n[Test 2] annotate_from_taxonomy()")
@@ -193,6 +215,7 @@ def test_annotate_from_taxonomy():
 # Test 3: annotate_events_from_data()
 # ============================================================================
 
+@_assert_no_issues
 def test_annotate_events():
     """测试自动事件检测"""
     print("\n[Test 3] annotate_events_auto()")
@@ -224,6 +247,7 @@ def test_annotate_events():
 # Test 4: clear_annotations()
 # ============================================================================
 
+@_assert_no_issues
 def test_clear_annotations():
     """测试清除标注"""
     print("\n[Test 4] clear_annotations()")
@@ -245,6 +269,7 @@ def test_clear_annotations():
 # Test 5: get_annotation_summary()
 # ============================================================================
 
+@_assert_no_issues
 def test_annotation_summary():
     """测试标注摘要"""
     print("\n[Test 5] get_annotation_summary()")
@@ -272,6 +297,7 @@ def test_annotation_summary():
 # Test 6: contact_heatmap()
 # ============================================================================
 
+@_assert_no_issues
 def test_contact_heatmap():
     """测试接触热力图"""
     print("\n[Test 6] contact_heatmap()")
@@ -308,6 +334,7 @@ def test_contact_heatmap():
 # Test 7: force_vector_field()
 # ============================================================================
 
+@_assert_no_issues
 def test_force_vector_field():
     """测试力向量场"""
     print("\n[Test 7] force_vector_field()")
@@ -336,6 +363,7 @@ def test_force_vector_field():
 # Test 8: contact_region_overlay()
 # ============================================================================
 
+@_assert_no_issues
 def test_contact_region_overlay():
     """测试接触区域高亮"""
     print("\n[Test 8] contact_region_overlay()")
@@ -370,6 +398,7 @@ def test_contact_region_overlay():
 # Test 9: text_summary()
 # ============================================================================
 
+@_assert_no_issues
 def test_text_summary():
     """测试文本降级"""
     print("\n[Test 9] text_summary()")
@@ -392,6 +421,7 @@ def test_text_summary():
 # Test 10: visualize_frame() 自动降级
 # ============================================================================
 
+@_assert_no_issues
 def test_visualize_frame():
     """测试自动降级可视化"""
     print("\n[Test 10] visualize_frame()")
@@ -424,6 +454,7 @@ def test_visualize_frame():
 # Test 11: composite_view()
 # ============================================================================
 
+@_assert_no_issues
 def test_composite_view():
     """测试组合视图"""
     print("\n[Test 11] composite_view()")
