@@ -543,11 +543,12 @@ class SynTouchBioTacAdapter(DataAdapterBase):
             TLabelSchemaV2 对象
         """
         electrodes = raw_frame_data.get("electrodes")
-        pdc = raw_frame_data.get("pdc", 0.0)
+        # 缺失用 None 而不是 0.0：没读到压力 ≠ 压力为零
+        pdc = raw_frame_data.get("pdc")
         pac = raw_frame_data.get("pac", 0.0)
         temperature = raw_frame_data.get("temperature")
         baseline_electrodes = raw_frame_data.get("baseline_electrodes")
-        baseline_pdc = raw_frame_data.get("baseline_pdc", 0.0)
+        baseline_pdc = raw_frame_data.get("baseline_pdc")
         is_contact = raw_frame_data.get("is_contact", False)
         is_slip = raw_frame_data.get("is_slip", False)
         phase = raw_frame_data.get("phase")
@@ -579,8 +580,14 @@ class SynTouchBioTacAdapter(DataAdapterBase):
             )
 
         # 3. force_magnitude（从静态压力偏移估计）
-        force_mag = _pressure_to_force(pdc, baseline_pdc)
-        schema.force_magnitude = force_mag if force_mag > 0 else 0.0
+        # 缺 pdc / baseline_pdc，或算出来是 NaN，都是「未知」不是「零」；
+        # 只有两者都有值且差为 0，才是真实测得的零压力（P9 同型修正）
+        if pdc is None or baseline_pdc is None:
+            schema.force_magnitude = None
+        else:
+            force_mag = _pressure_to_force(pdc, baseline_pdc)
+            schema.force_magnitude = (None if force_mag is None or math.isnan(force_mag)
+                                      else force_mag)
 
         # 4. object_deformation（从阻抗总变化估计）
         if electrodes is not None and baseline_electrodes is not None:
