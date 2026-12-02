@@ -69,7 +69,7 @@ def main():
     real_data_2 = None
 
     def t_load_hdf5_0():
-        global real_data
+        nonlocal real_data
         from tlabel.core.loader import load
         real_data = load(HDF5_PATH_0, format='univtac')
         assert len(real_data.frames) == 57, f"Expected 57 frames, got {len(real_data.frames)}"
@@ -84,7 +84,7 @@ def main():
     test("Load UniVTAC 0.hdf5 via adapter", t_load_hdf5_0)
 
     def t_load_hdf5_1():
-        global real_data_2
+        nonlocal real_data_2
         from tlabel.core.loader import load
         real_data_2 = load(HDF5_PATH_1, format='univtac')
         assert len(real_data_2.frames) > 0, "Expected frames in 1.hdf5"
