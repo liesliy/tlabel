@@ -167,6 +167,11 @@ class UniVTACAdapter(BaseAdapter):
         elif isinstance(raw_frame_data, dict):
             v2_dict = raw_frame_data
             sensor_specific = raw_frame_data.get("sensor_specific", {})
+            # _convert_frame 传进来的是 tlabel_v2 flat dict，centroid_y 不在
+            # 22 维里（它只存在于 sensor_specific）。不补这一步，下面
+            # contact_centroid 的 y 分量会永远拿不到、被兜底成 0.0。
+            if "centroid_y" not in sensor_specific and raw_frame_data.get("centroid_y") is not None:
+                sensor_specific = dict(sensor_specific, centroid_y=raw_frame_data["centroid_y"])
         else:
             raise TypeError(f"raw_frame_data 类型不支持: {type(raw_frame_data)}")
 
@@ -180,10 +185,10 @@ class UniVTACAdapter(BaseAdapter):
         # 1. contact_centroid: UniVTAC有centroid_x和centroid_y（通过_compute_centroid计算）
         centroid_x = v2_dict.get("centroid_x")
         centroid_y = sensor_specific.get("centroid_y")
-        if centroid_x is not None and schema.contact:
-            cx = float(centroid_x)
-            cy = float(centroid_y) if centroid_y is not None else 0.0
-            schema.contact_centroid = [cx, cy]
+        # contact_centroid 是二维点：缺 x 或 y 都不是合法点。
+        # 早前在 y 缺失时兜底 0.0，等于把「算不出」说成「质心在第 0 行」（P9 同型）。
+        if centroid_x is not None and centroid_y is not None and schema.contact:
+            schema.contact_centroid = [float(centroid_x), float(centroid_y)]
 
         # 2. force_magnitude: 从depth delta估算（已在_compute_force_direction中计算）
         fm = v2_dict.get("force_magnitude")
@@ -378,11 +383,23 @@ class UniVTACAdapter(BaseAdapter):
             timestamp_s=timestamp,
             # 走 extract_schema 而不是裸 from_tlabel_v1：后者会丢掉
             # shear 合成 force_vector、slip_velocity 和 compliance_level 增强。
-            schema_v2=self.extract_schema(tlabel_v2),
+            schema_v2=self.extract_schema(self._v2_for_schema(tlabel_v2, extras)),
             manipulation_phase=phase,
             confidence=confidence,
             sensor_specific=sensor_specific if sensor_specific else None,
         )
+
+    @staticmethod
+    def _v2_for_schema(tlabel_v2: Dict, extras: Dict) -> Dict:
+        """把 sensor_specific 里的 centroid_y 附到 flat dict 上再交给 extract_schema。
+
+        centroid_y 是二维质心的第二分量，但它不在 22 维 tlabel_v2 里（22 维只有
+        centroid_x）。extract_schema 的 dict 分支读不到 sensor_specific，
+        所以在这里显式带过去。
+        """
+        d = dict(tlabel_v2)
+        d["centroid_y"] = extras.get("centroid_y")
+        return d
 
     # ======================== 22维特征计算 ========================
 
@@ -544,7 +561,8 @@ class UniVTACAdapter(BaseAdapter):
         mask = (depth > (baseline + threshold)).astype(float)
         total = np.sum(mask)
         if total < 1:
-            return {'x': 0.0, 'y': 0.0}
+            # 没有任何像素超过阈值 = 形变未知，不是「形变在原点」（P9 同型）
+            return {'x': None, 'y': None}
         y_coords, x_coords = np.mgrid[0:depth.shape[0], 0:depth.shape[1]]
         cx = float(np.sum(x_coords * mask) / total)
         cy = float(np.sum(y_coords * mask) / total)

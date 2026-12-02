@@ -241,10 +241,13 @@ class TLabelSchemaV2:
         _raw_contact = v1_dict.get("contact")
         contact_val = None if _raw_contact is None else float(_raw_contact) > 0.5
 
-        # contact_centroid: v1 有 centroid_x (归一化), 无 centroid_y → 填 None 或 [centroid_x, 0]
+        # contact_centroid: v1 有 centroid_x (归一化)，centroid_y 可能存在也可能不存在。
+        # 两个分量都齐才组点；只给 x 时补 0.0 等于把「纵坐标未知」说成「纵坐标为 0」
+        # （P9 同型，与上面 contact 的处理同理）。缺分量就留 None，由校验层报缺失。
         centroid_x = v1_dict.get("centroid_x")
-        if centroid_x is not None:
-            contact_centroid = [float(centroid_x), 0.0]
+        centroid_y = v1_dict.get("centroid_y")
+        if centroid_x is not None and centroid_y is not None:
+            contact_centroid = [float(centroid_x), float(centroid_y)]
         else:
             contact_centroid = None
 
