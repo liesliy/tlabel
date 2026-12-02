@@ -22,12 +22,11 @@ REPO_ROOT = str(_Path(__file__).resolve().parent.parent)
 if REPO_ROOT not in sys.path:
     sys.path.insert(0, REPO_ROOT)
 
-HDF5_DIR = os.environ.get(
-    "TLABEL_HDF5_DIR",
-    "/app/data/所有对话/主对话/用户上传",
-)
-HDF5_PATH_0 = os.path.join(HDF5_DIR, "0.hdf5")
-HDF5_PATH_1 = os.path.join(HDF5_DIR, "1.hdf5")
+# 真实数据路径必须由环境变量提供。2026-12-02 之前这里写死过一个内部目录，
+# 既暴露内部路径结构，外部用户也无从设置。未设置时视为数据不可用，走 skip 分支。
+HDF5_DIR = os.environ.get("TLABEL_HDF5_DIR", "")
+HDF5_PATH_0 = os.path.join(HDF5_DIR, "0.hdf5") if HDF5_DIR else ""
+HDF5_PATH_1 = os.path.join(HDF5_DIR, "1.hdf5") if HDF5_DIR else ""
 
 import numpy as np
 

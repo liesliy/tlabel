@@ -36,6 +36,16 @@ docs/DESIGN-INTERNAL.md
 TLabel发版规范与平台规则.md
 *.发版*.md
 
+# 内部工作产物：2026-12-02 审计后移出公开仓库
+# 这些文件是本地/云端工作流的产物，对公开读者无意义，且暴露内部路径与工程规划。
+# 归档位置：牛宿科技/tlabel-v3-handoff/internal-archive/
+paper/
+docs/ROADMAP_industrial_datasets.md
+docs/_env_snapshot.md
+docs/adapter-principles.md
+scripts/check_env.py
+scripts/check_package_contents.py
+
 # Temporary files
 tmp/
 *.tmp

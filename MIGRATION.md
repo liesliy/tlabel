@@ -343,5 +343,5 @@ tlabel.export(data, "output.csv")
 ## 需要帮助？
 
 - GitHub Issues: https://github.com/liesliy/tlabel/issues
-- 设计文档: https://github.com/liesliy/tlabel/blob/main/docs/TLabel_Design_Document.md
+- 设计文档: https://github.com/liesliy/tlabel/blob/main/docs/DESIGN.md
 - 规范原文: [docs/spec/tlabel-spec-v1.md](docs/spec/tlabel-spec-v1.md) §7.4 capabilities

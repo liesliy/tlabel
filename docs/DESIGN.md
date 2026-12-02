@@ -1,4 +1,9 @@
-**Version:** v2.1 | **Last Updated:** 2026-07-24
+# TLabel 核心设计文档
+
+> **地位**：本文档是 TLabel 项目的权威设计参考。所有论文叙事、代码开发、社区沟通、BD话术均须与本文档保持一致。任何重大设计变更须先更新本文档。
+>
+> **版本**：v2.2（2026-09-03）
+> **变更摘要**：v2.0 从"18维特征向量"重构为"三层分离架构"；v2.1 引入 Compliance Level 分层（L1-L4），force_vector 从 Required 降为 Optional，新增 force_magnitude + compliance_level 字段，Schema 从 12 维扩展为 14 维。
 
 ---
 
@@ -137,6 +142,23 @@
 | 新增 confidence？ | 必选 | 不需要 | 标注系统的可追溯性是数据标准的基本素养（参考 VIDS provenance tracking） |
 | 新增 compliance_level？ | 必选 (L1/L2/L3/L4) | 不需要 | 让下游用户明确知道数据的信息密度和可信度边界，避免将 L1 数据误当 L3 使用 |
 
+#### v2.2 新增：data_quality 与 raw_sensor_values 拆分
+
+`data_quality` 和 `raw_sensor_values` 是两个独立的 Optional 扩展元数据字段，语义完全不同：
+
+| 字段 | 语义 | 用途 | 示例 |
+|------|------|------|------|
+| `data_quality` | 数据处理级别（Q1-Q4） | 用户自声明数据质量等级，类似食品“保质期” | `{"level": "Q2", "denoised": true, "calibrated": true}` |
+| `raw_sensor_values` | 原始传感器读数 | 保留核心字段映射后可能丢失的原始数据 | `{"raw_normal_force": 5.12, "tangential_direction": 0.45, ...}` |
+
+**Q1-Q4 定义**：
+- Q1: 原始数据，未处理
+- Q2: 做过去噪/校准/时序对齐
+- Q3: 有第三方或自动抽检的置信度评分
+- Q4: 人工全量标注+多传感器交叉验证
+
+**设计决策**：Tashan TS-F-A 传感器有6维原始数据，但 Schema 核心字段只取 `force_magnitude`（标量）和 `force_vector`（3D向量），原始的 tangential_direction 和 contact_indicator 等会丢失。通过 `raw_sensor_values` 字段保留这些原始读数，避免数据丢失。
+
 #### 向后兼容策略
 
 - 从 v1.x（10维）升级到 v2.0（12维），再到 v2.1（14维）：
@@ -171,6 +193,27 @@
 - Schema 层面：只有 4 个字段无条件 Required（contact, slip_event, confidence, compliance_level）
 - 合规层面：L2+ 要求 force_magnitude 非 null；L3+ 要求 force_vector 非 null
 - Validator 校验逻辑：先检查 Schema Required，再根据 compliance_level 检查条件必填
+
+#### 当前适配器 Compliance Level 映射
+
+| 适配器 | Level | 依据 |
+|--------|-------|------|
+| Paxini Gen3 | L2 | 只有 total_force_n（法向标量力） |
+| Paxini Dataset | L2 | 同上 |
+| Paxini PX6D | L1 | 6维力数据但需标定 |
+| YCB-Slide | L2 | deformation_mag 近似法向力 |
+| DM-TAC (daimon_dm_tac) | L2-L3 | 可通过 deformation+shear 合成 3D 力，但需标定 |
+| GelSight | L2-L3 | 视触觉，可从图像提取力信息 |
+| Daimon Dataset | L2-L3 | deformation/shear/depth 三路视频 |
+| ToucHD | L3 | 真实 3D 力标签 (Fx, Fy, Fz) |
+| UnivTac | L2-L3 | 有 force_magnitude + shear |
+| TacQuad | L1-L2 | Tac3D 有近似力，其他只有图像 |
+| VTouch | L2 | 有力信息 |
+| SynTouch | L2 | 有力信息 |
+| Tashan TS-F-A | L3 | 完整 3D 力向量 (fx, fy, normal_force) |
+| TLabel (内置) | L1 | 内置格式示例 |
+
+> **注意**：L2-L3 表示该适配器可根据标定精度选择标注 L2 或 L3。未标定时默认 L2。
 
 ---
 
@@ -208,6 +251,20 @@ class SensorAdapterBase:
 - **Adapter 不输出 flat vector**
   - 输出是结构化字典，不是 18 维 numpy array
   - Flat vector 是 Layer 3 的事
+
+#### 传感器信息三层承载架构
+
+为避免元数据冗余，TLabel 采用三层架构承载传感器信息：
+
+1. **适配器类级别**：`get_sensor_info()` / `get_capabilities()` → 厂商、型号、维度、单位等静态信息
+2. **帧级别**：`TLabelFrame.sensor_id` → 标识数据来源的具体传感器（如 "left_sensor0"）
+3. **Schema 扩展级别**：
+   - `data_quality` → Q1-Q4 数据处理级别声明
+   - `raw_sensor_values` → 原始传感器读数保留
+   - `provenance` → 可选的来源元数据（传感器型号/固件/校准日期/采样率）
+
+**原则**：各层职责明确，不重复存储。`provenance` 中的 `sensor_model` 与 `get_sensor_info()['model']` 语义重叠时，优先依赖类级别信息，`provenance` 仅在有额外来源信息（如固件版本、校准日期）时使用。
+
 
 ---
 
@@ -257,3 +314,30 @@ def derive_grasp_features(tlabel_annotation: dict) -> np.ndarray:
 | force_vector = [0.1, -0.3, 2.5] | Layer 1 (Schema) | ✅ 标准化 |
 | "RGB mean = 128" | Layer 3 (下游派生) | ❌ 任务特定 |
 | 18维 numpy array | Layer 3 (下游派生) | ❌ 任务特定 |
+
+---
+
+---
+
+## 附录 A：与现有标准的对比
+
+| 维度 | COCO | ROS | VIDS | **TLabel** |
+|------|------|-----|------|------------|
+| 定义什么 | 图像标注格式 | 通信消息格式 | 医学影像数据规范 | 触觉数据语义格式 |
+| 不定义什么 | 检测算法 | 处理算法 | 诊断方法 | 特征提取方法 |
+| 核心稳定度 | 极高（bbox/keypoints格式多年未变） | 高（core msg types稳定） | 高 | 极高（14维schema+L1-L4） |
+| 扩展方式 | 新task type | 新msg type | 新compliance profile | 新optional字段 / 提升Compliance Level |
+| 参考实现 | pycocotools | ros_comm | vids-validator | tlabel.adapters |
+| 数据驱动验证 | ✅ (COCO paper) | ❌ | ✅ (VIDS paper) | ✅ (本论文) |
+
+---
+
+## 附录 B：版本历史
+
+| 版本 | 日期 | 变更 |
+|------|------|------|
+| v1.0 | 2026-06 | 10维 capability declarations |
+| v2.0 | 2026-07-23 | 三层架构重构；10维→12维；合并force_magnitude+direction→force_vector；新增contact_centroid/torque_vector/temperature/confidence；slip_direction→slip_velocity；texture→texture_class；移出whole_hand_coordination |
+| v2.1 | 2026-07-24 | 引入 Compliance Level（L1-L4）分层机制；force_vector 从 Required 降为 Optional；新增 force_magnitude（L2+ 约定必填）和 compliance_level（Required）字段；Schema 12维→14维；基于4个实时传感器交叉盘点结果 |
+| v2.2 | 2026-09-03 | 拆分 data_quality/raw_sensor_values 语义；新增 raw_sensor_values 字段保留原始传感器读数；data_quality 回归 Q1-Q4 定义；补充三层传感器信息承载架构；适配器映射表更新至14个 |
+

@@ -207,7 +207,7 @@ Submitted to *SoftwareX*, 2026. Manuscript: SOFTX-S-26-01665
 |----------|-------------|
 | [TLabel Format Spec](docs/tlabel-format.md) | Complete annotation schema specification |
 | [Annotation Spec](docs/annotation-spec.md) | Annotation methodology and guidelines |
-| [Design Document](docs/TLabel_Design_Document.md) | Core design decisions and architecture |
+| [Design Document](docs/DESIGN.md) | Core design decisions and architecture |
 | [中文文档](README_CN.md) | Chinese README |
 
 ## Contributing

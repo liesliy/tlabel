@@ -218,7 +218,7 @@ pip install tlabel[lerobot]  # 或：pip install pyarrow
 |------|------|
 | [TLabel 格式规范](docs/tlabel-format.md) | 完整标注 Schema 规范 |
 | [标注方法论](docs/annotation-spec.md) | 标注方法与指南 |
-| [设计文档](docs/TLabel_Design_Document.md) | 核心设计决策与架构 |
+| [设计文档](docs/DESIGN.md) | 核心设计决策与架构 |
 
 ---
 
