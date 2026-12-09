@@ -6,6 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Entries before 0.26.0 are written in Chinese; from 0.26.0 onward, entries are in English to match the conventions of the GitHub community.
 
+## [0.26.2] - 2026-12-09
+
+**Eight adapter defects fixed. Six were on the `load()` path: four made the
+adapter crash on every call, two fabricated data. All of them passed the 0.26.1
+suite because it only exercised `extract_schema(dict)` — `load(path)` was never
+run in CI for 14 of the 17 registered adapters.**
+
+### Fixed
+- **`ycb_slide`: `UnboundLocalError` on every `load()`** — `_image_ok` was read
+  13 lines before its assignment, in both `_load_real` and `_load_sim`.
+- **`gelsight`: `NameError` on every `load()`** — `centroid_x` / `centroid_y`
+  are locals of `extract_schema()` but were used bare inside `load()`.
+- **`daimon_dm_tac`: `NameError` in `stream_frames()`** — `cv2` was imported in
+  `connect()` and `load()`, but not in the streaming method.
+- **`paxini_dataset`: zero-filled tactile fallback** — missing tactile data was
+  replaced with `np.zeros((1, N))`, inventing zero-pressure readings. The
+  one-frame array also raised `IndexError` at frame 2 against four timestamps.
+  A missing hand is now `None` and excluded from region extraction; both hands
+  missing raises.
+- **`tashan_ts_f_a`: non-monotonic timestamps** — left and right hands each
+  subtracted their own `ts[0]` before concatenation, so right-hand timestamps
+  jumped back to the left-hand origin (violates TL-9.7-3), and `frame_idx`
+  repeated across hands. Both hands now share one origin, frames are merged by
+  timestamp with a stable sort, and `frame_idx` is renumbered.
+- **`ycb_slide`: unreachable `slip_event` capability** — the proxy
+  `var(arctan2(gy, gx)) / 100` has an upper bound of `pi^2/100 ~ 0.0987`
+  against a 0.5 threshold, so the field was always `False`. The capability is
+  off and the field is `null`; the proxy stays in `sensor_specific` labelled as
+  an image-gradient statistic.
+- **`gelsight`: same unreachable `slip_event` proxy** — replaced with the
+  dataset's own `slip_label`, which was previously only copied into
+  `sensor_specific`. Provenance is now `externally_supplied`.
+- **`ycb_slide`: wrong `contact` provenance** — declared as
+  `externally_supplied` from `ycb_slide/is_contact`, a channel the dataset does
+  not provide. The value comes from `_detect_contact_from_image()`; now
+  `derived_measurement` with method id and parameters.
+- **`ycb_slide`: `capabilities.confidence` dropped** — `confidence` is in
+  `DEPRECATED_FIELDS` and always exports as `null`, so claiming the capability
+  contradicted the artifact.
+- **Version drift** — `VERSION` was stuck at `0.25.3`, and `_version.py` had
+  `__version__ = "0.26.1"` next to `version = "0.26.0"`. All three locations
+  now agree.
+
+### Added
+- **`load()` contract tests for all 17 adapters** —
+  `tests/unit/test_adapter_load_contract.py`: 14 minimal fixtures that need no
+  real datasets. Each asserts the baseline contract only: non-empty frames,
+  `timestamp_s` non-decreasing, `frame_idx` monotonic.
+- **`release_gate.py --adapters`** — every registered adapter must have a
+  `load()` test that actually runs in CI, and those tests must pass. Whole-file
+  `pytest.mark.skipif` suites do not count: the real-data tests skip in CI and
+  would otherwise prove nothing. `paxini_px6d` is exempt, its `load()` raises
+  `NotImplementedError`.
+
 ## [0.26.1] - 2026-12-09
 
 **Fixes a broken 0.26.0 build artifact. 0.26.0 is yanked on PyPI — use 0.26.1.**
