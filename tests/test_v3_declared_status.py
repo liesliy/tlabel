@@ -232,14 +232,22 @@ class TestEndToEnd:
 # ============================================================
 
 #: gelsight / ycb_slide 的 ``extract_schema`` 都接收一个带 ``diff_img`` 的
-#: dict。图像为 None 时 ``_extract_tlabel_v2`` 返回全 0 的 empty 字典，
-#: ``slip_event`` 因此是 0.0 → False。与 touchd 同一个病。
+#: dict，也都曾用 ``var(arctan2(gy,gx)) / 100 > 0.5`` 当滑移代理。
+#: 该代理量值域上界是 π²/100 ≈ 0.0987（arctan2 落在 [−π, π]，Popoviciu 界
+#: (2π)²/4），阈值 0.5 数学上不可达 —— 声明能力却恒 False，是静默失效。
+#:
+#: 处置：
+#:   - gelsight 有数据集标注 ``slip_label``，改为直接用它（externally_supplied）
+#:   - ycb_slide 没有滑移标注，能力关闭，字段恒 null
 _IMAGE_PROXY_ADAPTERS = ["gelsight", "ycb_slide"]
 
 
 class TestImageProxyAdapters:
+    """图像型触觉适配器的 slip_event：能力声明必须与产出自洽。"""
+
     @pytest.mark.parametrize("mod_name", _IMAGE_PROXY_ADAPTERS)
-    def test_slip_event_none_when_image_missing(self, mod_name):
+    def test_slip_event_none_when_no_input(self, mod_name):
+        """没有滑移输入时必须 None —— 「看不到」不能写成「确定没滑」。"""
         import importlib
 
         mod = importlib.import_module(f"tlabel.adapters.{mod_name}")
@@ -248,22 +256,57 @@ class TestImageProxyAdapters:
         ]()
         schema = adapter.extract_schema({"diff_img": None, "is_contact": False})
         assert schema.slip_event is None, (
-            f"{mod_name}：图像缺失时 slip_event 必须是 None"
+            f"{mod_name}：没有滑移输入时 slip_event 必须是 None"
         )
 
-    @pytest.mark.parametrize("mod_name", _IMAGE_PROXY_ADAPTERS)
-    def test_slip_event_kept_when_image_ok(self, mod_name):
-        import importlib
-
+    def test_gelsight_uses_dataset_slip_label(self):
+        """gelsight 有真实标注就用真实标注，不用不可达的代理量。"""
         import numpy as np
 
-        mod = importlib.import_module(f"tlabel.adapters.{mod_name}")
-        adapter = mod.__dict__[
-            {"gelsight": "GelSightAdapter", "ycb_slide": "YCBSlideAdapter"}[mod_name]
-        ]()
+        from tlabel.adapters.gelsight import GelSightAdapter
+
+        adapter = GelSightAdapter()
         img = np.zeros((64, 64, 3), dtype=np.uint8)
+        base = {"diff_img": img, "is_contact": True}
+
+        assert adapter.extract_schema({**base, "slip_label": True}).slip_event is True
+        assert adapter.extract_schema({**base, "slip_label": False}).slip_event is False
+        assert adapter.extract_schema({**base, "slip_label": None}).slip_event is None
+
+    def test_gelsight_slip_provenance_is_external(self):
+        """slip_event 取数据集标注，来源必须是 externally_supplied。
+
+        TL-5.6-1 还额外禁止 slip_event 声明 direct_measurement —— 它不是
+        传感器直接测出来的量。
+        """
+        from tlabel.adapters.gelsight import GelSightAdapter
+
+        prov = GelSightAdapter().get_field_provenance()["slip_event"]
+        assert prov["type"] == "externally_supplied", (
+            f"slip_event 取数据集标注，来源类型应是 externally_supplied，实际 {prov['type']}"
+        )
+        assert prov["source_id"] == "gelsight/slip_label"
+
+    def test_ycb_slide_claims_no_slip_event(self):
+        """ycb_slide 没有滑移标注，不得声明该能力。"""
+        import numpy as np
+
+        from tlabel.adapters.ycb_slide import YCBSlideAdapter
+
+        adapter = YCBSlideAdapter()
+        assert adapter.get_capabilities()["slip_event"] is False, (
+            "代理量上界 0.0987 < 阈值 0.5，不可达；不应声明该能力"
+        )
+
+        # 极端构造逼近 arctan2 方差上界，仍然只能是 None
+        img = np.zeros((64, 64, 3), dtype=np.float32)
+        img[:, :32, 0] = 1.0
         schema = adapter.extract_schema({"diff_img": img, "is_contact": True})
-        assert schema.slip_event is not None
+        assert schema.slip_event is None, (
+            f"关掉能力后必须恒 null，实际 {schema.slip_event!r} —— "
+            f"产出 False 等于声称「确定没滑」"
+        )
+
 
 # ============================================================
 # 六、contact 也不能用 False 冒充「看不到」
