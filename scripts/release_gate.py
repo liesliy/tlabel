@@ -9,6 +9,7 @@
 ----
     python scripts/release_gate.py --package /tmp/tlabel-dist     # 查已构建的 wheel + sdist
     python scripts/release_gate.py --git origin/main              # 查待推 commit 新增的文件
+    python scripts/release_gate.py --adapters                     # 跑适配器 load() 契约闸门
     python scripts/release_gate.py --all --package /tmp/tlabel-dist
 
 退出码：0 = 通过；1 = 有违规，禁止发版。
@@ -246,6 +247,122 @@ def check_sdist(path: Path, report: Report) -> None:
                 report.error(f"sdist 里出现未登记文件: {rel}")
 
 
+# ---------------------------------------------------------------------------
+# 适配器 load() 闸门
+# ---------------------------------------------------------------------------
+#
+# 背景：0.26.1 发出去的 ycb_slide 适配器，load() 在赋值前引用 _image_ok，
+# 任何调用都直接 UnboundLocalError；同版本的 gelsight 在 load() 里用了
+# extract_schema() 的局部变量 centroid_x。两个都是「适配器根本跑不起来」
+# 级别的问题，却一路通过测试发到了 PyPI。
+#
+# 根因不是没人写测试，而是测试全压在 extract_schema(dict) 这个纯函数上，
+# load(path) 这条要读文件、要循环拼帧的路径没人跑。17 个适配器里 CI 真正
+# 执行过 load() 的只有 3 个。
+#
+# 这个闸门只做两件事，不做深度校验（深度校验需要真实数据，在 *_real_data.py）：
+#   1. 每个内置适配器都有 load() 契约测试
+#   2. 契约测试全部通过
+
+ADAPTER_CONTRACT_TEST = "tests/unit/test_adapter_load_contract.py"
+ADAPTER_REGISTRY_FILE = "tlabel/core/registry.py"
+
+# load() 明确未实现（直接 raise NotImplementedError）的适配器，豁免契约测试
+ADAPTER_CONTRACT_EXEMPT = {
+    "paxini_px6d",
+}
+
+
+def _registered_adapters(report: Report) -> list:
+    """从 registry 的 _ADAPTER_MODULES 表读出全部内置适配器 (name, module)。"""
+    path = Path(ADAPTER_REGISTRY_FILE)
+    if not path.exists():
+        report.error(f"找不到适配器注册表: {ADAPTER_REGISTRY_FILE}")
+        return []
+    pattern = re.compile(
+        r'"([a-z0-9_]+)":\s*\(\s*"tlabel\.adapters\.([a-z0-9_]+)"'
+    )
+    return pattern.findall(path.read_text(encoding="utf-8"))
+
+
+def _covered_adapters(report: Report) -> set:
+    """扫描 tests/ 全目录，读出哪些适配器模块被真正执行过 load()。
+
+    判定条件（缺一不可）：
+      1. 文件里 ``from tlabel.adapters.<mod> import ...``
+      2. 同一文件里出现 ``.load(`` —— 只导入不调用不算覆盖
+      3. 整个文件不是 ``pytestmark = pytest.mark.skipif(...)`` 全局跳过
+         （real_data 系列靠真实数据集文件，CI 里全 skip，不能算数）
+
+    这样既认可契约测试文件，也认可各适配器的专项测试文件。
+    """
+    tests_dir = Path("tests")
+    if not tests_dir.exists():
+        report.error("找不到 tests/ 目录")
+        return set()
+
+    if not Path(ADAPTER_CONTRACT_TEST).exists():
+        report.error(f"缺少适配器契约测试: {ADAPTER_CONTRACT_TEST}")
+
+    import_pattern = re.compile(r"from\s+tlabel\.adapters\.([a-z0-9_]+)\s+import")
+    # 有些测试走注册表拿实例：get_adapter("xela")，不直接 import 模块
+    registry_pattern = re.compile(r"get_adapter\(\s*[\"']([a-z0-9_]+)[\"']\s*\)")
+    covered: set = set()
+
+    for py in tests_dir.rglob("*.py"):
+        try:
+            text = py.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        if ".load(" not in text:
+            continue
+        if "pytestmark = pytest.mark.skipif" in text:
+            continue
+        covered.update(import_pattern.findall(text))
+        covered.update(registry_pattern.findall(text))
+
+    return covered
+
+
+def check_adapters(report: Report) -> None:
+    """每个内置适配器都必须有 load() 契约测试，且测试全部通过。"""
+    adapters = _registered_adapters(report)
+    if not adapters:
+        return
+
+    covered = _covered_adapters(report)
+    report.checked += len(adapters)
+
+    missing = [
+        name for name, module in adapters
+        if module not in covered and name not in covered
+        and name not in ADAPTER_CONTRACT_EXEMPT
+    ]
+    for name in sorted(missing):
+        report.error(
+            f"适配器 {name} 没有 load() 契约测试 —— "
+            f"在 {ADAPTER_CONTRACT_TEST} 里补一个最小 fixture 用例"
+        )
+
+    print(f"适配器契约：{len(adapters) - len(missing)}/{len(adapters)} 个已覆盖")
+
+    if missing:
+        return
+
+    proc = subprocess.run(
+        [sys.executable, "-m", "pytest", ADAPTER_CONTRACT_TEST, "-q",
+         "-p", "no:cacheprovider"],
+        capture_output=True, text=True,
+    )
+    if proc.returncode != 0:
+        tail = (proc.stdout or proc.stderr).strip().splitlines()[-25:]
+        report.error(
+            "适配器 load() 契约测试未通过：\n" + "\n".join(f"      {ln}" for ln in tail)
+        )
+    else:
+        print("适配器 load() 契约测试通过")
+
+
 def check_git(base: str, report: Report) -> None:
     """检查 base..HEAD 之间**曾经**新增过的所有文件。
 
@@ -277,10 +394,13 @@ def main() -> int:
     ap = argparse.ArgumentParser(description="TLabel 发版闸门")
     ap.add_argument("--package", help="构建产物目录（含 .whl / .tar.gz）")
     ap.add_argument("--git", help="git 基线，例如 origin/main")
-    ap.add_argument("--all", action="store_true", help="同时检查包和 git")
+    ap.add_argument("--adapters", action="store_true",
+                    help="跑适配器 load() 契约闸门")
+    ap.add_argument("--all", action="store_true",
+                    help="同时检查包、git 和适配器契约")
     args = ap.parse_args()
 
-    if not (args.package or args.git or args.all):
+    if not (args.package or args.git or args.adapters or args.all):
         ap.print_help()
         return 2
 
@@ -304,6 +424,9 @@ def main() -> int:
 
     if args.git or args.all:
         check_git(args.git or "origin/main", report)
+
+    if args.adapters or args.all:
+        check_adapters(report)
 
     return report.dump()
 
