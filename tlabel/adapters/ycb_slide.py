@@ -274,20 +274,23 @@ class YCBSlideAdapter(BaseAdapter):
     #: YCB-Slide 是 DIGIT 视觉触觉仿真/实采数据：图像 → 背景减除 → 梯度
     #: 统计量。force 相关字段恒 None（图像 RMS 不是力），不写条目。
     FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
-        # contact 由上游 is_contact 传入（load 里来自数据集的接触标注），
-        # 本适配器只做 >0.5 的布尔化。
+        # contact 由图像帧差推导（_detect_contact_from_image），不是数据集
+        # 自带的接触标注。原声明写成 externally_supplied / ycb_slide/is_contact，
+        # 但 YCB-Slide 并不提供该通道，声明与实际计算路径不符。
         "contact": {
-            "type": "externally_supplied",
-            "source_id": "ycb_slide/is_contact",
-        },
-        # slip_event 是图像梯度角方差代理（与 gelsight 同一套方法）：
-        # var(atan2(gy,gx))/100，再 >0.5 转 bool。不是物理滑移检测。
-        "slip_event": {
             "type": "derived_measurement",
             "input_refs": ["diff_image"],
-            "method_id": "ycb_slide_slip_gradient_angle_variance",
-            "method_params": {"divisor": 100.0, "bool_threshold": 0.5},
+            "method_id": "ycb_slide_contact_from_frame_diff",
+            "method_params": {
+                "threshold_factor": 2.0,
+                "area_fraction_threshold": 0.05,
+            },
         },
+        # slip_event 不再产出：原代理量 var(arctan2(gy,gx))/100 的值域上界是
+        # π²/100 ≈ 0.0987（arctan2 落在 [−π, π]，Popoviciu 界 (2π)²/4），
+        # 而判 True 的阈值是 0.5 —— 数学上不可能触发，恒 False 是静默失效。
+        # 代理量本身留在 sensor_specific.slip_gradient_angle_variance，
+        # 标明它是图像梯度角方差，不是滑移。
     }
 
     def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
@@ -383,7 +386,8 @@ class YCBSlideAdapter(BaseAdapter):
             force_magnitude=None,  # P9/T0-6: 视觉形变不是力
             force_vector=None,  # 无3D力
             torque_vector=None,
-            slip_event=float(tlabel_v2["slip_event"]) > 0.5,
+            # 代理量上界 0.0987，永远到不了阈值 0.5；不产出比产出恒 False 诚实。
+            slip_event=None,
             slip_velocity=None,
             manipulation_phase=None,
             texture_class=None,
@@ -400,12 +404,10 @@ class YCBSlideAdapter(BaseAdapter):
             },
         )
 
-        # 图像没解码成功时，滑移代理没有输入。`_extract_tlabel_v2` 返回全 0
-        # 的 empty 字典，`slip_event` 因此是 0.0 → 转成 False → 下游读成
-        # 「确定没滑移」。实际是「看不到」。TL-4.5-2 禁止用 0/false 表示
-        # 未测量，这里置 None，由 load() 声明 not_acquired。
-        if not image_ok:
-            _schema.slip_event = None
+        # slip_event 恒 None，与能力声明一致（get_capabilities().slip_event =
+        # False）。原实现是 `slip_event = 代理量 > 0.5`，而代理量上界只有
+        # 0.0987，恒 False；图像没解码时还额外置 None —— 同一字段两套语义。
+        # 现在统一为「不产出」，代理量留在 sensor_specific 里标明出处。
         return _schema
 
     def get_capabilities(self) -> Dict[str, bool]:
@@ -425,14 +427,18 @@ class YCBSlideAdapter(BaseAdapter):
             "force_magnitude": False,  # P9/T0-6：视觉形变 RMS 不是力
             "force_vector": False,
             "torque_vector": False,
-            "slip_event": True,
+            # 代理量上界 0.0987 < 阈值 0.5，数学上不可达 —— 声明 True 等于
+            # 承诺一个永远不会出现的值。改为 False，slip_event 恒 null。
+            "slip_event": False,
             "slip_velocity": False,
             "manipulation_phase": True,
             "texture_class": False,
             # v0.26（V3.0 对齐）：图像 RMS 不是毫米，不再声明形变能力。
             "object_deformation": False,
             "temperature": False,
-            "confidence": True,  # heuristic：按接触状态写死 0.95/0.8
+            # confidence 在 V3 属 DEPRECATED_FIELDS，导出恒 null。
+            # 声明 True 会让 capabilities 与产物矛盾（TL-7.1-1）。
+            "confidence": False,
         }
 
     def get_sensor_info(self) -> Dict[str, Any]:
@@ -650,6 +656,12 @@ class YCBSlideAdapter(BaseAdapter):
 
                     confidence = 0.95 if not is_contact else 0.8
 
+                    # 这一帧触觉图像是否真的解码成功。必须在构造
+                    # sensor_specific 之前算好 —— v0.26.1 在此处先读后赋值，
+                    # 任何路径进来都直接 UnboundLocalError。
+                    _image_ok = (diff_img is not None
+                                 and getattr(diff_img, "size", 0) > 0)
+
                     sensor_specific = {}
                     sensor_specific["image_decoded"] = _image_ok
                     sensor_specific["centroid_normalized_2d"] = [
@@ -664,8 +676,6 @@ class YCBSlideAdapter(BaseAdapter):
                     if img_path:
                         sensor_specific["digit_image_path"] = img_path
 
-                    _image_ok = (diff_img is not None
-                                 and getattr(diff_img, "size", 0) > 0)
                     schema_v2 = self._v2_to_schema_v2(
                         tlabel_v2, image_ok=_image_ok
                     )
@@ -867,6 +877,10 @@ class YCBSlideAdapter(BaseAdapter):
                     phase = "stable_contact" if is_contact else "approach"
                     confidence = 0.95 if not is_contact else 0.85
 
+                    # 同 _load_real：先算后读。
+                    _image_ok = (diff_img is not None
+                                 and getattr(diff_img, "size", 0) > 0)
+
                     sensor_specific = {}
                     sensor_specific["image_decoded"] = _image_ok
                     sensor_specific["centroid_normalized_2d"] = [
@@ -879,8 +893,6 @@ class YCBSlideAdapter(BaseAdapter):
                     if sensor_pose_gt:
                         sensor_specific["sensor_pose_gt"] = sensor_pose_gt
 
-                    _image_ok = (diff_img is not None
-                                 and getattr(diff_img, "size", 0) > 0)
                     schema_v2 = self._v2_to_schema_v2(
                         tlabel_v2, image_ok=_image_ok
                     )

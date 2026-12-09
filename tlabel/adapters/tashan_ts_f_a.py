@@ -319,6 +319,10 @@ class TashanTsFAAdapter(DataAdapterBase):
 
         frames: List[TLabelFrame] = []
         with h5py.File(str(path), "r") as f:
+            # 时间基准取左右手共用的最早时间戳。
+            # 原实现每只手各自减自己的 ts[0]，而左右手是并行的两路传感器，
+            # 拼接后右手时间戳会跳回左手起点，序列非单调（违反 TL-9.7-3）。
+            t0 = None
             for side in ("left", "right"):
                 base = f"tactile_observations/tactile_{side}_align"
                 if f"{base}/data" not in f:
@@ -328,9 +332,17 @@ class TashanTsFAAdapter(DataAdapterBase):
                         f"ARK / TienKung / TianYi / Franka / UR5 / UR5-Dex "
                         f"七个子仓库均无 tactile_observations。"
                     )
+                if f"{base}/timestamp" in f:
+                    probe = f[f"{base}/timestamp"][:]
+                    if len(probe):
+                        cand = int(probe[0])
+                        t0 = cand if t0 is None else min(t0, cand)
+            t0 = t0 or 0
+
+            for side in ("left", "right"):
+                base = f"tactile_observations/tactile_{side}_align"
                 data = f[f"{base}/data"]
                 ts = f[f"{base}/timestamp"][:] if f"{base}/timestamp" in f else None
-                t0 = int(ts[0]) if ts is not None and len(ts) else 0
                 T = data.shape[0]
 
                 for t in range(T):
@@ -368,7 +380,7 @@ class TashanTsFAAdapter(DataAdapterBase):
                             ss[name] = entry
 
                         frames.append(TLabelFrame(
-                            frame_idx=t,
+                            frame_idx=-1,  # 归并后统一编号
                             timestamp_s=(
                                 round(float(ts[t] - t0), 4) if ts is not None
                                 else round(t / 30.0, 4)
@@ -378,6 +390,12 @@ class TashanTsFAAdapter(DataAdapterBase):
                             confidence=schema.confidence,
                             sensor_specific=ss,
                         ))
+
+        # 左右手按时间归并（稳定排序，同一时刻保持左右手原序），
+        # 再统一编号，保证 timestamp_s 单调不降、frame_idx 唯一递增。
+        frames.sort(key=lambda fr: fr.timestamp_s)
+        for i, fr in enumerate(frames):
+            fr.frame_idx = i
 
         return TLabelData(
             frames=frames,

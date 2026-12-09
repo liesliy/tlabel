@@ -249,21 +249,24 @@ class PaxiniAdapter(BaseAdapter):
         if not sensor_names:
             sensor_names = [f"sensor_{i}" for i in range(len(sensor_lengths))]
 
-        # 触觉数据
-        try:
-            right_tac = hf['dataset/observation/righthand/tactile/data'][:]
-            left_tac = hf['dataset/observation/lefthand/tactile/data'][:]
-        except:
-            right_tac = np.zeros((1, sum(sensor_lengths)))
-            left_tac = np.zeros((1, sum(sensor_lengths)))
-
-        # 手部位姿
-        try:
-            right_pose = hf['dataset/observation/righthand/handpose/data'][:]
-            left_pose = hf['dataset/observation/lefthand/handpose/data'][:]
-        except:
-            right_pose = np.zeros((1, 7))
-            left_pose = np.zeros((1, 7))
+        # 触觉数据：缺哪只手就不参与，不用零填充冒充「测到零压力」。
+        # 原实现缺数据时造 (1, N) 的零矩阵兜底，既凭空产生了接触判定，
+        # 又因帧数与时间戳不一致而在第 2 帧 IndexError。
+        right_tac = None
+        left_tac = None
+        for hand_name, store in (("righthand", "right_tac"), ("lefthand", "left_tac")):
+            try:
+                arr = hf[f'dataset/observation/{hand_name}/tactile/data'][:]
+            except KeyError:
+                continue
+            if store == "right_tac":
+                right_tac = arr
+            else:
+                left_tac = arr
+        if right_tac is None and left_tac is None:
+            raise ValueError(
+                f"HDF5 中既无 righthand 也无 lefthand 触觉数据: {file_path}"
+            )
 
         # 时间戳
         try:
@@ -279,10 +282,20 @@ class PaxiniAdapter(BaseAdapter):
         else:
             sample_rate = 30.0
 
+        # 帧数必须对得上：少帧还继续跑，后面要么 IndexError，要么静默错位。
+        for hand_name, arr in (("righthand", right_tac), ("lefthand", left_tac)):
+            if arr is not None and arr.shape[0] < num_frames:
+                raise ValueError(
+                    f"{hand_name} 触觉数据只有 {arr.shape[0]} 帧，"
+                    f"但时间戳有 {num_frames} 帧，无法逐帧对齐"
+                )
+
         # 计算基线
         baseline_n = min(10, num_frames)
-        baseline_right = np.mean(right_tac[:baseline_n], axis=0)
-        baseline_left = np.mean(left_tac[:baseline_n], axis=0)
+        baseline_right = (np.mean(right_tac[:baseline_n], axis=0)
+                          if right_tac is not None else None)
+        baseline_left = (np.mean(left_tac[:baseline_n], axis=0)
+                         if left_tac is not None else None)
 
         # 逐帧处理
         tlabel_frames = []
@@ -291,14 +304,15 @@ class PaxiniAdapter(BaseAdapter):
         dt = 1.0 / sample_rate if sample_rate > 0 else 1.0
 
         for fi in range(num_frames):
-            r_tac = right_tac[fi]
-            l_tac = left_tac[fi]
-
-            # 切分为区域
-            r_regions = self._split_regions(r_tac, sensor_lengths)
-            l_regions = self._split_regions(l_tac, sensor_lengths)
-            r_bl = self._split_regions(baseline_right, sensor_lengths)
-            l_bl = self._split_regions(baseline_left, sensor_lengths)
+            # 缺手时该手不产区域，all_contacts 里只有真实观测到的区域
+            r_regions = (self._split_regions(right_tac[fi], sensor_lengths)
+                         if right_tac is not None else [])
+            l_regions = (self._split_regions(left_tac[fi], sensor_lengths)
+                         if left_tac is not None else [])
+            r_bl = (self._split_regions(baseline_right, sensor_lengths)
+                    if baseline_right is not None else [])
+            l_bl = (self._split_regions(baseline_left, sensor_lengths)
+                    if baseline_left is not None else [])
 
             # 逐区域检测接触
             r_contacts = [self._detect_contact(reg, bl) for reg, bl in zip(r_regions, r_bl)]

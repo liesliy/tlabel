@@ -389,6 +389,13 @@ class DaimonDmTacAdapter(SensorAdapterBase):
             )
 
         import numpy as np
+        try:
+            import cv2
+        except ImportError:
+            raise ImportError(
+                "DM-Tac 实时适配器需要 opencv-python: "
+                "pip install opencv-python"
+            )
 
         timeout_ms = kwargs.get("timeout_ms", 1000)
         dt = 1.0 / self._sample_rate

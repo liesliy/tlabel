@@ -301,20 +301,16 @@ class GelSightAdapter(BaseAdapter):
             # 的 z 轴。校验器据此复算 |F·n| 与 normal_force 比对，两边必须一致。
             "normal_reference": "sensor_surface_nominal",
         },
-        # slip_event 是图像梯度角方差代理：_extract_tlabel_v2 里
-        # `slip_ev = min(var(atan2(gy,gx)) / 100, 1)`，再 >0.5 转 bool。
-        # **注意这不是物理滑移检测**——图像梯度方向紊乱只能说明接触面
-        # 纹理在变，可能是滑移，也可能是形变或光照变化。caps 注释里已自承
-        # 「代理」。TL-5.6-1 强制它不能是 direct_measurement。
+        # slip_event 直接取 pkl 里数据集标注的 `slip_label`，是外部提供的
+        # 真实滑移标注，不是本适配器推出来的。TL-5.6-1 允许 externally_supplied
+        # （只禁止 direct_measurement）。
         #
-        # 另外 pkl 里还有一份 `slip_label`，那是数据集给的，只用于
-        # manipulation_phase 的阶段划分，不进 slip_event 字段——两者不是
-        # 同一个东西，混用会让「谁判的滑移」说不清。
+        # 原实现用的是图像梯度角方差代理 var(atan2(gy,gx))/100 > 0.5，但该
+        # 代理量上界只有 0.0987，恒 False；数据集标注一直躺在 sensor_specific
+        # 里没被用上。代理量本身仍留在 sensor_specific.slip_label 旁边供参考。
         "slip_event": {
-            "type": "derived_measurement",
-            "input_refs": ["diff_image"],
-            "method_id": "gelsight_slip_gradient_angle_variance",
-            "method_params": {"divisor": 100.0, "bool_threshold": 0.5},
+            "type": "externally_supplied",
+            "source_id": "gelsight/slip_label",
         },
     }
 
@@ -361,6 +357,7 @@ class GelSightAdapter(BaseAdapter):
                 - diff_img: ndarray 或 None 背景减除后的图像
                 - is_contact: bool 是否接触
                 - force_vector_N: list[float] 或 None [Fx,Fy,Fz] 标定力向量
+                - slip_label: bool 或 None 数据集标注的滑移标签（slip_event 来源）
                 - delta_mag_shear: float 或 None
                 - delta_mag_normal: float 或 None
                 - coef_friction: float 或 None
@@ -423,13 +420,14 @@ class GelSightAdapter(BaseAdapter):
             # 填进单位 N 的字段等于让下游把无量纲读数当牛顿值。
             force_magnitude = None
 
-        # 图像没解码成功时，滑移代理没有输入。`_extract_tlabel_v2` 会返回
-        # 全 0 的 empty 字典，`slip_event` 因此是 0.0 → 转成 False → 下游
-        # 读成「确定没滑移」。实际是「看不到」。TL-4.5-2 禁止用 0/false
-        # 表示未测量，这里置 None，由 load() 声明 not_acquired。
-        _diff = raw_frame_data.get("diff_img")
-        _image_ok = _diff is not None and getattr(_diff, "size", 0) > 0
-        _slip_event = (float(tlabel_v2["slip_event"]) > 0.5) if _image_ok else None
+        # slip_event 用 pkl 里数据集标注的 slip_label（真实标注）。
+        # 原实现是 `var(arctan2(gy,gx)) / 100 > 0.5`，而该代理量的值域上界
+        # 是 π²/100 ≈ 0.0987（arctan2 落在 [−π, π]，Popoviciu 界 (2π)²/4），
+        # 数学上不可能超过 0.5 —— 声明了能力却恒 False，是静默失效。
+        # 数据集没给标注时置 None（看不到 ≠ 确定没滑，TL-4.5-2）。
+        _slip_label = raw_frame_data.get("slip_label")
+        _slip_event = (bool(_slip_label)
+                       if isinstance(_slip_label, (bool, np.bool_)) else None)
 
         return TLabelSchemaV2(
             contact=contact,
@@ -482,7 +480,8 @@ class GelSightAdapter(BaseAdapter):
             "force_magnitude": True,  # 条件：由 force_vector_N 的 z 分量算出（非模长）
             "force_vector": True,  # 条件：pkl 含 force_vector_N 时产出 3D 力
             "torque_vector": False,
-            "slip_event": True,  # 图像梯度角方差代理，非物理滑移检测
+            # 条件能力：pkl 含数据集标注 slip_label 时产出（load 正常路径总是有）
+            "slip_event": True,
             "slip_velocity": False,
             "manipulation_phase": True,
             "texture_class": False,
@@ -650,7 +649,8 @@ class GelSightAdapter(BaseAdapter):
                 # v3.0：contact_centroid 因为转不了 mm 而置 null（TL-5.2-7），
                 # 但归一化坐标本身有信息价值，留在这里并标明单位。
                 "centroid_normalized_2d": [
-                    round(float(centroid_x), 4), round(float(centroid_y), 4)
+                    round(float(tlabel_v2.get("centroid_x", 0.5)), 4),
+                    round(float(tlabel_v2.get("centroid_y", 0.5)), 4),
                 ],
                 "centroid_normalized_unit": "fraction of sensor width/height (0-1), not mm",
             }
@@ -667,6 +667,7 @@ class GelSightAdapter(BaseAdapter):
                 "delta_mag_shear": fi["delta_mag_shear"],
                 "delta_mag_normal": fi["delta_mag_normal"],
                 "coef_friction": fi["coef_friction"],
+                "slip_label": fi["is_slip"],
                 "prev_diff_img": prev_diff,
                 "optical_flow_magnitude": optical_flow_mag,
                 "optical_flow_direction": optical_flow_dir,
@@ -689,9 +690,10 @@ class GelSightAdapter(BaseAdapter):
                     "namespace": "image_intensity",
                 }
 
-            # V3 field_status：图像没解码成功 → 滑移看不到，不是「没滑移」。
+            # V3 field_status：没有数据集滑移标注 → 看不到，不是「没滑移」。
+            # （_image_ok 已不再影响 slip_event —— 它现在取真实标注。）
             _v3_status = {}
-            if not _image_ok:
+            if schema_v2.slip_event is None:
                 _v3_status["slip_event"] = "not_acquired"
 
             frame = TLabelFrame(
