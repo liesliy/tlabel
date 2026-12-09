@@ -7,7 +7,7 @@ TLabel v0.17 Phase 1-3 全流程端到端测试
   Test 2:  TLabelFrame + TLabelData 集成 (新旧格式双轨兼容)
   Test 3:  适配器 extract_schema() (paxini_gen3, touchd, gelsight, ycb_slide, tacquad)
   Test 4:  CLI 校验 (新旧格式校验、非法数据)
-  Test 5:  导出 (Schema V2 only: CSV/HDF5/JSON、_flatten_schema_v2)
+  Test 5:  导出 (V3 规范结构 JSON；V2 的 CSV/HDF5 出口已移除)
   Test 6:  质量评分 (新旧数据 QualityScorer.score())
   Test 7:  预测引擎 (新旧数据 PredictEngine)
   Test 8:  数据增强 (16列/22列矩阵 AugmentEngine)
@@ -485,6 +485,14 @@ def test_3_adapters_extract_schema():
         assert schema.compliance_level == "L3", f"touchd 有3D力应为 L3, got {schema.compliance_level}"
         assert schema.force_vector is not None, "touchd 应有 force_vector"
         assert len(schema.force_vector) == 3, "force_vector 应为3维"
+        # 必须是牛顿真值 force_xyz_raw_N，不能是归一化值 force_xyz_normalized。
+        # V2 优先取 _normalized，把 0~1 的无量纲数当牛顿填进核心字段。
+        assert schema.force_vector == [1.5, 0.5, 4.0], (
+            f"force_vector 应取牛顿真值 [1.5, 0.5, 4.0]，实际 {schema.force_vector}"
+        )
+        assert schema.force_magnitude == 4.0, (
+            f"force_magnitude 应为 4.0 N，实际 {schema.force_magnitude}"
+        )
         record_test("3.2 touchd extract_schema", True,
                      f"L3, force_vector={schema.force_vector}")
     except Exception as e:
@@ -521,9 +529,10 @@ def test_3_adapters_extract_schema():
         schema = adapter.extract_schema(raw_with_force)
         assert schema.compliance_level == "L3", f"有标定力应为 L3, got {schema.compliance_level}"
         assert schema.force_vector == [1.0, 0.5, 3.0], f"force_vector 不正确: {schema.force_vector}"
-        # P9/T0-7：force_magnitude 取力向量模长（真实 SI 牛顿值），不是形变代理
-        assert abs(schema.force_magnitude - math.sqrt(10.25)) < 1e-6, \
-            f"force_magnitude 应为力向量模长, got {schema.force_magnitude}"
+        # TL-5.3-2：force_magnitude 取力向量的 z 分量（|Fz|=3.0），不是模长。
+        # 模长 sqrt(1+0.25+9)=3.2016 会把切向分量算进法向力，切向越大偏差越大。
+        assert abs(schema.force_magnitude - 3.0) < 1e-6, \
+            f"force_magnitude 应为 |Fz|=3.0, got {schema.force_magnitude}"
         record_test("3.3b gelsight extract_schema (有标定)", True,
                      f"L3, force_vector={schema.force_vector}, force_mag={schema.force_magnitude:.4f}")
     except Exception as e:
@@ -564,19 +573,44 @@ def test_3_adapters_extract_schema():
     except Exception as e:
         record_test("3.5 tacquad extract_schema", False, str(e))
 
-    # 3.7 touchd 关键字段验证: force_vector 应有值
+    # 3.7 touchd 关键字段验证: force_vector 取牛顿真值
+    # 真实 load() 产出的 sensor_specific 同时含 force_xyz_raw_N（牛顿）、
+    # force_xyz_normalized（0~1）和 force_scale_N。核心字段必须取前者。
+    try:
+        frame = make_new_frame(frame_idx=0, contact=True)
+        frame.sensor_specific = {
+            "force_xyz_raw_N": [1.05, -0.53, 9.90],
+            "force_xyz_normalized": [0.2, -0.1, 0.7],
+            "force_scale_N": [5.25, 10.61, 14.14],
+        }
+        schema = ToucHDAdapter().extract_schema(frame)
+        assert schema.force_vector is not None, "touchd force_vector 应有值"
+        assert len(schema.force_vector) == 3
+        assert schema.force_vector == [1.05, -0.53, 9.9], (
+            f"应取牛顿真值，实际 {schema.force_vector}"
+        )
+        assert schema.force_magnitude == 9.9, (
+            f"force_magnitude 应为 9.9 N，实际 {schema.force_magnitude}"
+        )
+        record_test("3.6 touchd force_vector 验证", True,
+                     f"force_vector={schema.force_vector}")
+    except Exception as e:
+        record_test("3.6 touchd force_vector 验证", False, str(e))
+
+    # 3.7b 只有归一化值、无 scale 时必须置 None，不得冒充牛顿
     try:
         frame = make_new_frame(frame_idx=0, contact=True)
         frame.sensor_specific = {
             "force_xyz_normalized": [0.2, -0.1, 0.7],
         }
-        schema = adapter_t = ToucHDAdapter().extract_schema(frame)
-        assert schema.force_vector is not None, "touchd force_vector 应有值"
-        assert len(schema.force_vector) == 3
-        record_test("3.6 touchd force_vector 验证", True,
-                     f"force_vector={schema.force_vector}")
+        schema = ToucHDAdapter().extract_schema(frame)
+        assert schema.force_vector is None, (
+            f"归一化值无法还原牛顿时应为 None，实际 {schema.force_vector}"
+        )
+        record_test("3.6b touchd 归一化值不得冒充牛顿", True,
+                     "force_vector=None")
     except Exception as e:
-        record_test("3.6 touchd force_vector 验证", False, str(e))
+        record_test("3.6b touchd 归一化值不得冒充牛顿", False, str(e))
 
     # 3.8 tacquad 关键字段验证: force_vector 应为 None
     try:
@@ -673,98 +707,86 @@ def test_4_cli_validation():
 
 
 # ============================================================================
-# Test 5: 导出 (Schema V2 only, v0.17+)
+# Test 5: 导出 (V3 规范结构 JSON, v3.0+)
 # ============================================================================
 
 @_assert_no_issues
-def test_5_export_v2():
+def test_5_export_v3():
     print("\n" + "=" * 60)
-    print("Test 5: 导出 (Schema V2)")
+    print("Test 5: 导出 (V3 规范结构 JSON)")
     print("=" * 60)
 
-    from tlabel.export.writer import export_data, _flatten_schema_v2
+    from tlabel.export.writer import export_data
 
-    # 5.1 CSV导出 (27列: 7基础 + 20展开)
+    # 5.1 默认导出（format="auto"）落 V3 结构
     try:
         data = make_new_tlabel_data(n_frames=5)
         with tempfile.TemporaryDirectory() as tmpdir:
-            csv_path = os.path.join(tmpdir, "test_v2.csv")
-            export_data(data, csv_path, format="csv")
-            import csv as csv_mod
-            with open(csv_path, "r") as f:
-                reader = csv_mod.reader(f)
-                headers = next(reader)
-                v2_flat_cols = 20
-                expected = 7 + v2_flat_cols
-                assert len(headers) == expected, \
-                    f"CSV应有 {expected} 列, got {len(headers)}: {headers}"
-            record_test("5.1 CSV导出", True, f"{len(headers)} 列 (预期 {expected})")
+            out = os.path.join(tmpdir, "out.json")
+            export_data(data, out)
+            with open(out, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            assert str(loaded.get("spec_version", "")).startswith("3"), \
+                f"spec_version 应为 3.x, got {loaded.get('spec_version')!r}"
+            assert len(loaded["frames"]) == 5
+            # V3 用 8 个核心字段名，不是 V2 的 force_magnitude / centroid_x
+            f0 = loaded["frames"][0]
+            for name in ("contact", "contact_centroid", "normal_force",
+                         "force_vector", "torque_vector", "slip_event",
+                         "slip_velocity", "temperature"):
+                assert name in f0, f"V3 帧缺少核心字段 {name}"
+            record_test("5.1 默认导出为 V3", True,
+                        f"spec_version={loaded['spec_version']}, {len(loaded['frames'])}帧")
     except Exception as e:
-        record_test("5.1 CSV导出", False, str(e))
+        record_test("5.1 默认导出为 V3", False, str(e))
 
-    # 5.2 HDF5导出 (16数值维度)
-    try:
-        import h5py
-        data = make_new_tlabel_data(n_frames=5)
-        with tempfile.TemporaryDirectory() as tmpdir:
-            h5_path = os.path.join(tmpdir, "test_v2.h5")
-            export_data(data, h5_path, format="hdf5")
-            with h5py.File(h5_path, "r") as f:
-                features = f["tactile_features"]
-                shape = features.shape
-                assert shape[0] == 5, f"应有5帧, got {shape[0]}"
-                assert shape[1] == 16, f"HDF5应有16列, got {shape[1]}"
-                sv = features.attrs.get("schema_version", "")
-                assert sv == "v2", f"schema_version 应为 v2, got {sv}"
-            record_test("5.2 HDF5导出", True,
-                         f"shape={shape}, schema={sv}")
-    except ImportError:
-        record_test("5.2 HDF5导出", False, "h5py 未安装，跳过")
-    except Exception as e:
-        record_test("5.2 HDF5导出", False, str(e))
-
-    # 5.3 _flatten_schema_v2 验证
-    try:
-        from tlabel.core.schema import TLabelSchemaV2
-        schema = TLabelSchemaV2(
-            contact=True,
-            contact_centroid=[0.5, 0.3],
-            force_magnitude=0.5,
-            force_vector=[0.1, 0.0, 0.49],
-            slip_event=False,
-            compliance_level="L3",
-            object_deformation=0.3,
-            confidence=0.9,
-        )
-        flat = _flatten_schema_v2(schema)
-        assert "centroid_x" in flat and "centroid_y" in flat, "contact_centroid 应展开"
-        assert "force_x" in flat and "force_y" in flat and "force_z" in flat, "force_vector 应展开"
-        assert "compliance_level" in flat, "compliance_level 应保留"
-        record_test("5.3 _flatten_schema_v2", True, f"展开后 {len(flat)} 个字段")
-    except Exception as e:
-        record_test("5.3 _flatten_schema_v2", False, str(e))
-
-    # 5.4 JSON导出验证
+    # 5.2 format="json" 别名同样落 V3（载体没变，结构变了）
     try:
         data = make_new_tlabel_data(n_frames=3)
         with tempfile.TemporaryDirectory() as tmpdir:
-            json_path = os.path.join(tmpdir, "test_v2.json")
-            export_data(data, json_path, format="json")
-            with open(json_path, "r") as f:
+            out = os.path.join(tmpdir, "alias.json")
+            export_data(data, out, format="json")
+            with open(out, "r", encoding="utf-8") as f:
                 loaded = json.load(f)
-            # v0.17 后期 JSON 结构重构：metadata 拆成平铺的 schema_version_v2 /
-            # tlabel_dimensions_v2 / feature_names_v2 等顶层键，不再有 metadata 包裹
-            assert "frames" in loaded, "JSON应含frames"
-            assert str(loaded.get("schema_version_v2")) == "2.1", \
-                f"schema_version_v2 应为 '2.1', got {loaded.get('schema_version_v2')!r}"
-            assert loaded.get("tlabel_dimensions_v2") == 14, \
-                f"应为14维, got {loaded.get('tlabel_dimensions_v2')}"
-            assert len(loaded.get("feature_names_v2", [])) == 14, "feature_names_v2 应有14项"
-            assert "capabilities" in loaded, "JSON应含capabilities"
-            record_test("5.4 JSON导出", True,
-                        f"v2.1 / 14维 / {len(loaded['frames'])}帧")
+            assert str(loaded.get("spec_version", "")).startswith("3")
+            record_test("5.2 format=json 别名指向 V3", True,
+                        f"spec_version={loaded['spec_version']}")
     except Exception as e:
-        record_test("5.4 JSON导出", False, str(e))
+        record_test("5.2 format=json 别名指向 V3", False, str(e))
+
+    # 5.3 V2 扁平出口已移除，必须明确报错而不是静默写别的东西
+    try:
+        data = make_new_tlabel_data(n_frames=3)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            for fmt in ("csv", "hdf5"):
+                try:
+                    export_data(data, os.path.join(tmpdir, "x.out"), format=fmt)
+                except ValueError as e:
+                    assert "已移除" in str(e), f"{fmt} 的报错没说清原因: {e}"
+                else:
+                    raise AssertionError(f"format={fmt} 竟然成功了")
+            record_test("5.3 V2 扁平出口已移除", True, "csv/hdf5 均明确报错")
+    except Exception as e:
+        record_test("5.3 V2 扁平出口已移除", False, str(e))
+
+    # 5.4 导出的 V3 能被 load() 读回，且结构等价（读写闭环）
+    try:
+        from tlabel.core.loader import load
+        from tlabel.v3.serialize import from_tlabel_data
+
+        data = make_new_tlabel_data(n_frames=4)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out = os.path.join(tmpdir, "rt.json")
+            export_data(data, out)
+            back = load(out, format="v3")
+            assert type(back).__name__ == "TLabelData", type(back)
+            assert len(back.frames) == 4, len(back.frames)
+            # 再序列化一次，帧数必须一致（幂等）
+            again = from_tlabel_data(back)
+            assert len(again["frames"]) == 4
+            record_test("5.4 V3 读写闭环", True, f"{len(back.frames)} 帧往返一致")
+    except Exception as e:
+        record_test("5.4 V3 读写闭环", False, str(e))
 
 
 # ============================================================================
@@ -1094,21 +1116,20 @@ def test_10_e2e_pipeline():
         score = scorer.score(data)
         assert "overall" in score
 
-        # 5) export CSV
+        # 5) export V3 JSON
         with tempfile.TemporaryDirectory() as tmpdir:
-            csv_path = os.path.join(tmpdir, "e2e_legacy.csv")
-            export_data(data, csv_path, format="csv")
-            # 验证 CSV 可读
-            import csv as csv_mod
-            with open(csv_path, "r") as f:
-                reader = csv_mod.reader(f)
-                headers = next(reader)
-                rows = list(reader)
-                assert len(rows) == 20, f"CSV应有20行, got {len(rows)}"
+            out_path = os.path.join(tmpdir, "e2e_legacy.json")
+            export_data(data, out_path)
+            with open(out_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            assert str(loaded.get("spec_version", "")).startswith("3"), \
+                f"spec_version 应为 3.x, got {loaded.get('spec_version')!r}"
+            rows = loaded["frames"]
+            assert len(rows) == 20, f"应有20帧, got {len(rows)}"
 
         record_test("10.1 旧格式端到端", True,
                      f"validate={all_valid}, predict={len(results)}帧, "
-                     f"quality={score['overall']:.1f}, CSV={len(rows)}行")
+                     f"quality={score['overall']:.1f}, V3={len(rows)}帧")
     except Exception as e:
         record_test("10.1 旧格式端到端", False, str(e))
 
@@ -1141,20 +1162,19 @@ def test_10_e2e_pipeline():
         score = scorer.score(data)
         assert "overall" in score
 
-        # 5) export CSV
+        # 5) export V3 JSON
         with tempfile.TemporaryDirectory() as tmpdir:
-            csv_path = os.path.join(tmpdir, "e2e_new.csv")
-            export_data(data, csv_path, format="csv")
-            import csv as csv_mod
-            with open(csv_path, "r") as f:
-                reader = csv_mod.reader(f)
-                headers = next(reader)
-                rows = list(reader)
-                assert len(rows) == 20
+            out_path = os.path.join(tmpdir, "e2e_new.json")
+            export_data(data, out_path)
+            with open(out_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            assert str(loaded.get("spec_version", "")).startswith("3")
+            rows = loaded["frames"]
+            assert len(rows) == 20
 
         record_test("10.2 新格式端到端", True,
                      f"validate={all_valid}, predict={len(results)}帧, "
-                     f"quality={score['overall']:.1f}, CSV={len(rows)}行")
+                     f"quality={score['overall']:.1f}, V3={len(rows)}帧")
     except Exception as e:
         record_test("10.2 新格式端到端", False, str(e))
 

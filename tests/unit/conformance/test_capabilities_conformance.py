@@ -43,7 +43,7 @@ def adapter_names():
 
 @pytest.fixture(scope="module")
 def schema():
-    with open(SCHEMA_PATH) as f:
+    with open(SCHEMA_PATH, encoding="utf-8") as f:
         return json.load(f)
 
 

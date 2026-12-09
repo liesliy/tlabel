@@ -2,7 +2,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "TLabel Schema V2.1",
   "version": "2.1.0",
-  "description": "Schema for TLabel cross-sensor tactile annotation files. Defines a 14-dimensional semantic space with Compliance Level (L1-L4) stratification.",
+  "deprecated": true,
+  "description": "【已废弃】Schema V2.1（14 维 + L1-L4）。TLabel 唯一权威定义见 牛宿科技/TLabel标准_v3.0_唯一正本.md（v3.0.0，159 条）。本文件因 tlabel/validate.py 依赖而保留原结构，V3 校验器落地后随代码一并替换。原件封存于 _archive/标准历史_20261202/tlabel-repo-old-spec/。",
   "type": "object",
   "required": [
     "schema_version",

@@ -201,7 +201,7 @@ def _build_minimal_lerobot_dataset(root):
     pq.write_table(table, root / "data" / "chunk-0000.parquet")
     (root / "meta" / "info.json").write_text(
         json.dumps({"robot_type": "test", "features": {}})
-    )
+    , encoding="utf-8")
 
 
 def test_writeback_preserves_vector_and_enum_fields(tmp_path):
@@ -233,7 +233,7 @@ def test_writeback_preserves_vector_and_enum_fields(tmp_path):
         ],
     }
     tlabel_path = tmp_path / "ann.json"
-    tlabel_path.write_text(json.dumps(tlabel_json))
+    tlabel_path.write_text(json.dumps(tlabel_json), encoding="utf-8")
 
     tlabel_to_lerobot(str(tlabel_path), str(lerobot_dir), overwrite=True)
 

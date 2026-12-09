@@ -206,7 +206,10 @@
   - pos
   tests:
   - tests/conformance/positive/test_ch05_legal_forms.py::test_pixel_centroid_as_null_with_unsupported_is_accepted
-  note: null + unsupported + 像素留在 sensor_specific 是合法形态
+  - tests/test_adapter_grabette.py::TestExtractSchema::test_contact_but_centroid_still_null
+  - tests/unit/test_adapter_grabette_real_data.py::TestRealCentroidIsNull::test_no_frame_emits_centroid
+  - tests/unit/test_adapter_grabette_real_data.py::TestRealCentroidIsNull::test_normalized_coords_survive
+  note: grabette 真实数据实证——taxel 间距未公开，归一化坐标换算不了 mm，centroid 恒 null、归一化值留 raw_sensor_values/sensor_specific
 - id: TL-5.3-1
   chapter: 5
   chapter_name: 核心字段语义
@@ -869,6 +872,41 @@
   tests:
   - tests/conformance/negative/test_ch08_frames.py::test_transform_without_direction_is_rejected
   note: 无方向的 transform 必须被拒
+- id: TL-9.1-1
+  chapter: 9
+  chapter_name: provenance 与上下文
+  testable: none
+  kinds: []
+  tests: []
+  note: 约束生产者记录行为；校验器分不清「抄一遍」与「这一帧真换了设备」（TL-9.1-5 允许帧级记录变化）
+- id: TL-9.1-2
+  chapter: 9
+  chapter_name: provenance 与上下文
+  testable: none
+  kinds: []
+  tests: []
+  note: 约束生产者记录行为；软件版本是否随变化同步更新，成品数据里没有痕迹
+- id: TL-9.1-3
+  chapter: 9
+  chapter_name: provenance 与上下文
+  testable: none
+  kinds: []
+  tests: []
+  note: 同上；「会话级信息逐帧重复」的判定需要新增错误码，38 个稳定码里没有对应项
+- id: TL-9.1-4
+  chapter: 9
+  chapter_name: provenance 与上下文
+  testable: none
+  kinds: []
+  tests: []
+  note: 规范原文明确「帧级重复不是校验错误，只是生产者应避免的冗余」
+- id: TL-9.1-5
+  chapter: 9
+  chapter_name: provenance 与上下文
+  testable: none
+  kinds: []
+  tests: []
+  note: 方法中途变化无法从成品反推；判定依赖生产者自述的时间序列
 - id: TL-9.2-1
   chapter: 9
   chapter_name: provenance 与上下文
@@ -890,6 +928,17 @@
   tests:
   - tests/conformance/negative/test_ch09_provenance.py::test_device_level_provenance_does_not_substitute_value_level
   note: 「用设备级推断值级」表现为值级条目缺失但设备级存在
+- id: TL-9.2-3
+  chapter: 9
+  chapter_name: provenance 与上下文
+  testable: full
+  kinds:
+  - neg
+  tests:
+  - tests/test_v3_serialize.py::test_dataset_provenance_resolves_missing_field_entry
+  - tests/test_v3_serialize.py::test_dataset_provenance_without_type_does_not_resolve
+  - tests/test_v3_serialize.py::test_slip_event_never_direct_measurement
+  note: 字段级缺来源时须能从更粗层解析；解析出来的条目仍受字段约束（TL-5.6-1 不因来源写在上层而豁免）
 - id: TL-9.3-1
   chapter: 9
   chapter_name: provenance 与上下文
@@ -1170,6 +1219,16 @@
   - tests/conformance/negative/test_ch10_validator.py::test_core_report_only_skips_extended_checks
   - tests/conformance/negative/test_ch10_validator.py::test_structural_report_lists_what_it_did_not_check
   note: 只能查报告里是否有「未执行的检查」字段
+- id: TL-10.2-4
+  chapter: 10
+  chapter_name: 校验器行为
+  testable: full
+  kinds:
+  - neg
+  tests:
+  - tests/conformance/negative/test_ch10_validator.py::test_conformance_level_is_computed_not_read
+  - tests/conformance/negative/test_ch10_validator.py::test_declared_level_field_does_not_change_report_level
+  note: 等级必须由 capabilities 与 field_status 计算；数据自报的等级字段必须被忽略
 - id: TL-10.3-1
   chapter: 10
   chapter_name: 校验器行为
@@ -1226,6 +1285,27 @@
   tests:
   - tests/conformance/negative/test_ch10_validator.py::test_finding_carries_all_required_fields
   note: 每条 finding 必须有 code/clause/field/value
+- id: TL-10.6-1
+  chapter: 10
+  chapter_name: 校验器行为
+  testable: none
+  kinds: []
+  tests: []
+  note: 0.26.0 起 CSV/HDF5 出口已移除，只出 V3 JSON，本条款当前无实现对象。TL-10.6 规定的是「做扁平载体时的义务」（null 不得写成 0 / 0.0 / false / 空串），条款本身仍然有效，但没有可测代码。原测试 test_export_null_semantics.py::TestCsvNullSemantics 随出口一起删除，注册表此前仍标 full 属账不实。等扁平载体按 V3 的 8 核心字段重新设计后恢复 full 并补测试
+- id: TL-10.6-2
+  chapter: 10
+  chapter_name: 校验器行为
+  testable: none
+  kinds: []
+  tests: []
+  note: 同上：列到字段的映射（含向量列的下标）只在做扁平载体时才需要声明。当前 writer.py 只出 V3 嵌套 JSON，无列概念。原测试 test_export_null_semantics.py::TestColumnMapping 已删除
+- id: TL-10.6-3
+  chapter: 10
+  chapter_name: 校验器行为
+  testable: none
+  kinds: []
+  tests: []
+  note: 同上：Parquet / HDF5 / Zarr 这类列式载体的 null sentinel 声明，当前无实现。原测试 test_export_null_semantics.py::TestHdf5NullSemantics 已删除
 - id: TL-11.1-1
   chapter: 11
   chapter_name: 版本与迁移

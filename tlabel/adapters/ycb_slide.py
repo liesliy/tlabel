@@ -128,7 +128,7 @@ def _bg_subtract(img: Optional[np.ndarray],
 
 
 def _extract_tlabel_v2(diff_img: Optional[np.ndarray],
-                       is_contact: bool) -> Dict[str, float]:
+                       is_contact) -> Dict[str, float]:
     """从背景减除后的图像提取 TLabel v2 22维特征 (简化版)"""
     empty = {k: 0.0 for k in [
         "contact", "deformation_magnitude", "force_peak",
@@ -142,12 +142,13 @@ def _extract_tlabel_v2(diff_img: Optional[np.ndarray],
     ]}
 
     if diff_img is None or diff_img.size == 0:
-        empty["contact"] = 1.0 if is_contact else 0.0
+        empty["contact"] = (None if is_contact is None
+                            else (1.0 if is_contact else 0.0))
         return empty
 
     gray = np.mean(diff_img, axis=2)
 
-    contact = float(is_contact)
+    contact = None if is_contact is None else float(is_contact)
     deformation_mag = float(np.sqrt(np.mean(diff_img ** 2)))
     # P9/T0-6：删掉 force_mag = deformation_mag 的别名 —— 形变不是力，
     # 保留这个别名只会诱导下游把它当力用。
@@ -188,6 +189,10 @@ def _extract_tlabel_v2(diff_img: Optional[np.ndarray],
     centroid_x = (float(np.average(np.arange(gray.shape[1]),
                                    weights=col_sums)) / gray.shape[1]
                   if col_sums.sum() > 0 else 0.5)
+    # v3.0：y 分量。此前只算了 x，y 在出口处被硬编码成常数，二维位置退化成
+    # 一维。图像有行维度，y 是能算的，只是模板里漏了。
+    row_sums = np.sum(np.abs(gray), axis=1)
+    centroid_y = float(np.average(np.arange(gray.shape[0]), weights=row_sums)) / gray.shape[0] if row_sums.sum() > 0 else 0.5
 
     # 法向场
     nf_mag = float(np.sqrt(np.mean(
@@ -210,6 +215,7 @@ def _extract_tlabel_v2(diff_img: Optional[np.ndarray],
         "edge_density": round(edge_d, 4),
         "contact_area": round(contact_a, 4),
         "centroid_x": round(centroid_x, 4),
+        "centroid_y": round(centroid_y, 4),
         "normal_field_magnitude": round(nf_mag, 4),
         "normal_field_variance": round(nf_var, 4),
         "shear_field_magnitude": 0.0,
@@ -225,10 +231,15 @@ def _extract_tlabel_v2(diff_img: Optional[np.ndarray],
 
 
 def _detect_contact_from_image(diff_img: Optional[np.ndarray],
-                               threshold_factor: float = 2.0) -> bool:
-    """从图像差异检测接触状态"""
+                               threshold_factor: float = 2.0) -> Optional[bool]:
+    """从图像差异检测接触状态。
+
+    图像缺失时返回 ``None``（看不到），不是 ``False``（确定没接触）。
+    这两件事在物理上完全不同，混成一个值等于用未观测伪造观测
+    （TL-4.5-2）。
+    """
     if diff_img is None or diff_img.size == 0:
-        return False
+        return None
     gray = np.mean(diff_img, axis=2)
     std_val = np.std(gray)
     return float(np.mean(np.abs(gray) > std_val * threshold_factor)) > 0.05
@@ -258,6 +269,70 @@ class YCBSlideAdapter(BaseAdapter):
     def supported_extensions(self) -> list:
         return [".npy"]
 
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: YCB-Slide 是 DIGIT 视觉触觉仿真/实采数据：图像 → 背景减除 → 梯度
+    #: 统计量。force 相关字段恒 None（图像 RMS 不是力），不写条目。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact 由上游 is_contact 传入（load 里来自数据集的接触标注），
+        # 本适配器只做 >0.5 的布尔化。
+        "contact": {
+            "type": "externally_supplied",
+            "source_id": "ycb_slide/is_contact",
+        },
+        # slip_event 是图像梯度角方差代理（与 gelsight 同一套方法）：
+        # var(atan2(gy,gx))/100，再 >0.5 转 bool。不是物理滑移检测。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["diff_image"],
+            "method_id": "ycb_slide_slip_gradient_angle_variance",
+            "method_params": {"divisor": 100.0, "bool_threshold": 0.5},
+        },
+    }
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """两个字段的来源。质心/力/形变恒 None，不写条目。"""
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    #
+    # YCB-Slide 有两个加载路径：真实数据（带 `sensor_pose` / `object_pose`）
+    # 和仿真数据（带 `sensor_pose_gt` / `sensor_pose_noisy`）。两套键都在
+    # 这里声明——同一份元数据同时服务两个分支，避免一处改一处漏。
+    SENSOR_SPECIFIC_META = {
+        "image_decoded": {"unit": "1",
+                "definition": "该帧 DIGIT 图像是否成功解码（布尔，1=成功）",
+                "method_id": "ycb_slide_image_decode_status"},
+        "centroid_normalized_2d": {"unit": "1",
+                "definition": "接触质心按图像宽高归一化的二维坐标 [0,1]²，不是 mm",
+                "method_id": "ycb_slide_image_centroid_normalized"},
+        "centroid_normalized_unit": {"unit": "1",
+                "definition": "上一键的坐标口径说明（说明性字符串，不是测量值）",
+                "method_id": "ycb_slide_unit_annotation"},
+        "deformation_image_rms": {"unit": "1",
+                "definition": "帧差图像的强度均方根，无量纲",
+                "method_id": "ycb_slide:deformation_rms_v2",
+                "namespace": "image_intensity"},
+        "digit_image_path": {"unit": "1",
+                "definition": "该帧 DIGIT 原始图像的相对路径",
+                "method_id": "ycb_slide_image_path"},
+        "sensor_pose": {"unit": "1",
+                "definition": "真实数据分支：传感器位姿原始值，维度与单位由数据集定义",
+                "method_id": "ycb_slide_sensor_pose_raw"},
+        "object_pose": {"unit": "1",
+                "definition": "真实数据分支：被操作物体位姿原始值，维度与单位由数据集定义",
+                "method_id": "ycb_slide_object_pose_raw"},
+        "sensor_pose_gt": {"unit": "1",
+                "definition": "仿真数据分支：传感器位姿真值（ground truth）",
+                "method_id": "ycb_slide_sim_sensor_pose_gt"},
+        "sensor_pose_noisy": {"unit": "1",
+                "definition": "仿真数据分支：加噪后的传感器位姿测量值",
+                "method_id": "ycb_slide_sim_sensor_pose_noisy"},
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        return self.SENSOR_SPECIFIC_META
+
     def extract_schema(self, raw_frame_data) -> TLabelSchemaV2:
         """将原始数据帧转换为 TLabel Schema V2（14维）
 
@@ -272,14 +347,19 @@ class YCBSlideAdapter(BaseAdapter):
             force_vector 为 None（无3D力测量）
         """
         # 复用现有模块级 _extract_tlabel_v2 函数获取22维dict
+        _diff = raw_frame_data["diff_img"]
         tlabel_v2 = _extract_tlabel_v2(
-            diff_img=raw_frame_data["diff_img"],
+            diff_img=_diff,
             is_contact=raw_frame_data["is_contact"],
         )
 
-        return self._v2_to_schema_v2(tlabel_v2)
+        return self._v2_to_schema_v2(
+            tlabel_v2,
+            image_ok=_diff is not None and getattr(_diff, "size", 0) > 0,
+        )
 
-    def _v2_to_schema_v2(self, tlabel_v2: Dict[str, Any]) -> TLabelSchemaV2:
+    def _v2_to_schema_v2(self, tlabel_v2: Dict[str, Any],
+                         *, image_ok: bool = True) -> TLabelSchemaV2:
         """把 22 维 flat 特征映射到 14 维 Schema V2（L1 自评）。
 
         ``load()`` 与 ``extract_schema()`` 共用。confidence 是按接触状态写死
@@ -288,13 +368,17 @@ class YCBSlideAdapter(BaseAdapter):
         P9/T0-6：``force_magnitude`` 恒为 None —— ``deformation_magnitude``
         是图像强度 RMS，不是力。原始值挂 raw_sensor_values。
         """
-        contact = float(tlabel_v2["contact"]) > 0.5
-        centroid_x = tlabel_v2.get("centroid_x", 0.5)
+        _raw_contact = tlabel_v2["contact"]
+        contact = None if _raw_contact is None else float(_raw_contact) > 0.5
+        # v3.0：这里不再读 centroid —— contact_centroid 恒 None（转不了 mm），
+        # 归一化二维坐标由 load() 直接写进 sensor_specific。
         deformation = float(tlabel_v2["deformation_magnitude"])
 
-        return TLabelSchemaV2(
+        _schema = TLabelSchemaV2(
             contact=contact,
-            contact_centroid=[float(centroid_x), 0.5] if contact else None,
+            # v3.0：TL-5.2-2 要求毫米，这里只有归一化坐标且没有物理尺寸，
+            # 转不了 mm，按 TL-5.2-7 置 null。原实现 [centroid_x, 0.5] 的 y 是编的。
+            contact_centroid=None,
             contact_region=None,
             force_magnitude=None,  # P9/T0-6: 视觉形变不是力
             force_vector=None,  # 无3D力
@@ -316,6 +400,14 @@ class YCBSlideAdapter(BaseAdapter):
             },
         )
 
+        # 图像没解码成功时，滑移代理没有输入。`_extract_tlabel_v2` 返回全 0
+        # 的 empty 字典，`slip_event` 因此是 0.0 → 转成 False → 下游读成
+        # 「确定没滑移」。实际是「看不到」。TL-4.5-2 禁止用 0/false 表示
+        # 未测量，这里置 None，由 load() 声明 not_acquired。
+        if not image_ok:
+            _schema.slip_event = None
+        return _schema
+
     def get_capabilities(self) -> Dict[str, bool]:
         """13 个合法能力键（Schema V2，规范 S-7.4-1）。
 
@@ -327,7 +419,8 @@ class YCBSlideAdapter(BaseAdapter):
         """
         return {
             "contact": True,
-            "contact_centroid": True,
+            # v3.0：False。只有归一化坐标，转不了 mm（TL-5.2-2 / TL-5.2-7）
+            "contact_centroid": False,
             "contact_region": False,
             "force_magnitude": False,  # P9/T0-6：视觉形变 RMS 不是力
             "force_vector": False,
@@ -558,6 +651,12 @@ class YCBSlideAdapter(BaseAdapter):
                     confidence = 0.95 if not is_contact else 0.8
 
                     sensor_specific = {}
+                    sensor_specific["image_decoded"] = _image_ok
+                    sensor_specific["centroid_normalized_2d"] = [
+                        round(float(tlabel_v2.get("centroid_x", 0.5)), 4),
+                        round(float(tlabel_v2.get("centroid_y", 0.5)), 4),
+                    ]
+                    sensor_specific["centroid_normalized_unit"] = "fraction of sensor width/height (0-1), not mm"
                     if sensor_pose:
                         sensor_specific["sensor_pose"] = sensor_pose
                     if object_pose:
@@ -565,7 +664,11 @@ class YCBSlideAdapter(BaseAdapter):
                     if img_path:
                         sensor_specific["digit_image_path"] = img_path
 
-                    schema_v2 = self._v2_to_schema_v2(tlabel_v2)
+                    _image_ok = (diff_img is not None
+                                 and getattr(diff_img, "size", 0) > 0)
+                    schema_v2 = self._v2_to_schema_v2(
+                        tlabel_v2, image_ok=_image_ok
+                    )
                     # v0.26（V3.0 对齐）：无量纲形变量搬进 sensor_specific。
                     _rms = (schema_v2.raw_sensor_values or {}).get("deformation_magnitude")
                     if _rms is not None:
@@ -575,6 +678,13 @@ class YCBSlideAdapter(BaseAdapter):
                             "namespace": "image_intensity",
                         }
 
+                    # V3 field_status：图像没解码成功 → 滑移看不到。
+                    _v3_status = {}
+                    if not _image_ok:
+                        # 接触和滑移都由图像判定，图像缺失时两者都无从判断。
+                        _v3_status["contact"] = "not_acquired"
+                        _v3_status["slip_event"] = "not_acquired"
+
                     frame = TLabelFrame(
                         frame_idx=frame_offset + i,
                         timestamp_s=round(ts, 4),
@@ -582,6 +692,7 @@ class YCBSlideAdapter(BaseAdapter):
                         manipulation_phase=phase,
                         confidence=confidence,
                         sensor_specific=sensor_specific,
+                        v3_field_status=_v3_status,
                     )
                     all_frames.append(frame)
                     prev_diff = diff_img
@@ -641,6 +752,10 @@ class YCBSlideAdapter(BaseAdapter):
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
             sensor_id="digit_ycb_slide",
+            field_provenance=self.get_field_provenance(),
+            # v3.0：sensor_specific 元数据随数据走，桥接层按它把裸值
+            # 包装成 TL-9.5-3 要求的五键结构。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )
 
     def _load_sim(self, root: Path, trajectory_id: Optional[int],
@@ -753,12 +868,22 @@ class YCBSlideAdapter(BaseAdapter):
                     confidence = 0.95 if not is_contact else 0.85
 
                     sensor_specific = {}
+                    sensor_specific["image_decoded"] = _image_ok
+                    sensor_specific["centroid_normalized_2d"] = [
+                        round(float(tlabel_v2.get("centroid_x", 0.5)), 4),
+                        round(float(tlabel_v2.get("centroid_y", 0.5)), 4),
+                    ]
+                    sensor_specific["centroid_normalized_unit"] = "fraction of sensor width/height (0-1), not mm"
                     if sensor_pose_meas:
                         sensor_specific["sensor_pose_noisy"] = sensor_pose_meas
                     if sensor_pose_gt:
                         sensor_specific["sensor_pose_gt"] = sensor_pose_gt
 
-                    schema_v2 = self._v2_to_schema_v2(tlabel_v2)
+                    _image_ok = (diff_img is not None
+                                 and getattr(diff_img, "size", 0) > 0)
+                    schema_v2 = self._v2_to_schema_v2(
+                        tlabel_v2, image_ok=_image_ok
+                    )
                     # v0.26（V3.0 对齐）：无量纲形变量搬进 sensor_specific。
                     _rms = (schema_v2.raw_sensor_values or {}).get("deformation_magnitude")
                     if _rms is not None:
@@ -768,6 +893,13 @@ class YCBSlideAdapter(BaseAdapter):
                             "namespace": "image_intensity",
                         }
 
+                    # V3 field_status：图像没解码成功 → 滑移看不到。
+                    _v3_status = {}
+                    if not _image_ok:
+                        # 接触和滑移都由图像判定，图像缺失时两者都无从判断。
+                        _v3_status["contact"] = "not_acquired"
+                        _v3_status["slip_event"] = "not_acquired"
+
                     frame = TLabelFrame(
                         frame_idx=frame_offset + i,
                         timestamp_s=round(ts, 4),
@@ -775,6 +907,7 @@ class YCBSlideAdapter(BaseAdapter):
                         manipulation_phase=phase,
                         confidence=confidence,
                         sensor_specific=sensor_specific,
+                        v3_field_status=_v3_status,
                     )
                     all_frames.append(frame)
 
@@ -829,4 +962,8 @@ class YCBSlideAdapter(BaseAdapter):
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
             sensor_id="digit_ycb_slide_sim",
+            field_provenance=self.get_field_provenance(),
+            # v3.0：sensor_specific 元数据随数据走，桥接层按它把裸值
+            # 包装成 TL-9.5-3 要求的五键结构。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )

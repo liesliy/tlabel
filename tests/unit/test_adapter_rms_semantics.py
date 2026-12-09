@@ -117,8 +117,14 @@ class TestTristateRoundTrip:
         with _pytest.raises(ValueError, match="三态布尔值"):
             _tristate("maybe")
 
-    def test_csv_roundtrip_keeps_unknown(self, tmp_path):
-        import csv as _csv
+    def test_export_roundtrip_keeps_unknown(self, tmp_path):
+        """导出往返不能把 None 变成 False。
+
+        True / False / None 三态在 V3 JSON 里分别是 true / false / null，
+        一个都不能被"顺手统一"掉——None 是「没测」，False 是「确定没有」，
+        合成一个值下游就分不清了。
+        """
+        import json as _json
 
         from tlabel.core.schema import TLabelSchemaV2
         from tlabel.core.types import TLabelData, TLabelFrame
@@ -131,9 +137,8 @@ class TestTristateRoundTrip:
         ]
         data = TLabelData(frames=frames, sensor_info={"type": "vision-based_tactile"},
                           episode_info={"episode_id": "e1"}, capabilities={"contact": True})
-        p = tmp_path / "o.csv"
-        export_data(data, str(p), format="csv")
+        p = export_data(data, str(tmp_path / "o.json"))
 
-        rows = list(_csv.DictReader(open(p)))
-        got = [TLabelSchemaV2.from_dict({"contact": r["contact"]}).contact for r in rows]
-        assert got == [True, False, None], f"CSV 往返丢了三态：{got}"
+        payload = _json.loads(open(p, encoding="utf-8").read())
+        got = [f["contact"] for f in payload["frames"]]
+        assert got == [True, False, None], f"导出往返丢了三态：{got}"

@@ -1,0 +1,1517 @@
+# TLabel V3.0 符合性反例测试数据（六组）
+#
+# 性质：L3 派生品，不是规范性依据。它把正文的 MUST 条款实例化成可执行的断言。
+# 用途：① 校验器开发的验收基准 ② 阶段 5 符合性测试的种子用例 ③ 标准正确性的自证
+#
+# 每组含一个正例（必须通过）与若干反例（必须被拒绝，并报出指定错误码）。
+# 反例的共同特征：**数值合法、类型正确、单位正确，但语义错误**——这类错误用 JSON Schema 查不出来。
+#
+# 权威来源：tlabel-spec-v3.md 第 5、7、8、9、10、11 章
+# 错误码定义：正文 10.5
+
+cases_version: "1"
+spec_version: "3.0.0"
+
+# 组装规则：向量里的 dataset 与 frame 分开存（同一条核心条款的用例共享大半个
+# dataset，内嵌会让文件膨胀几倍，而且改一处容易漏改另一处）。分开存就必须写清
+# 怎么合起来，否则第三方实现者拿到两个块只能猜——那就不是「测试向量」了。
+assembly:
+  rule: input.frames 优先；没有它时，把 input.frame 作为唯一元素
+  steps:
+    - ds = deepcopy(input.dataset)
+    - if "frames" in input: ds["frames"] = deepcopy(input.frames)
+    - else:                 ds["frames"] = [deepcopy(input.frame)]
+    - report = validate(ds, level=input.get("level", "core"))
+
+# ─────────────────────────────────────────────────────────────
+# 公共坐标系统（各用例按需裁剪）
+# ─────────────────────────────────────────────────────────────
+
+common_frames:
+
+  sensor_3d: &sensor_3d
+    frame_id: sensor_0
+    dimension: 3
+    frame_type: sensor_local
+    handedness: right
+    axes:
+      x: tangential_1
+      y: tangential_2
+      z: nominal_surface_normal
+    reference_object: sensor_sensitive_surface
+
+  surface_2d: &surface_2d
+    frame_id: surface_0
+    dimension: 2
+    frame_type: sensor_local
+    handedness: right
+    axes:
+      x: tangential_1
+      y: tangential_2
+    reference_object: sensor_sensitive_surface
+
+  bad_2d_out_of_plane: &bad_2d_out_of_plane
+    frame_id: surface_bad
+    dimension: 2
+    frame_type: sensor_local
+    handedness: right
+    axes:
+      x: tangential_1
+      y: nominal_surface_normal
+    reference_object: sensor_sensitive_surface
+
+# ─────────────────────────────────────────────────────────────
+# G1 · 合力冒充法向力
+# ─────────────────────────────────────────────────────────────
+
+group_G1:
+  name: "合力冒充法向力"
+  core_clause: "TL-5.3-2"
+  why_it_matters: >
+    ‖F‖ 与 |F·n| 在数值上都「像力」，单位都是 N，类型都对。
+    下游拿到 3.13 会以为这是法向力，据此判断抓取是否稳定，而真实法向力只有 2.196。
+    误差 42%，且不报错。
+
+  cases:
+
+    - id: G1-P1
+      kind: positive
+      description: "局部法向已知，normal_force = |F·n| = 2.196"
+      expect:
+        outcome: pass
+      input:
+        dataset:
+          session_id: "case-G1-P1"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: true
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: 2.196
+          force_vector: [0.42, -0.18, 3.10]
+          force_vector_frame: sensor_0
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            normal_force:
+              type: derived_measurement
+              normal_reference: contact_interface_local
+              normal_vector: [0.8, 0.0, 0.6]
+              normal_vector_frame: sensor_0
+              input_refs: [force_vector]
+              method_id: "myproject:local_normal_v1"
+            force_vector:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+
+    - id: G1-N1
+      kind: negative
+      description: "把 ‖F‖ = 3.13 当作 normal_force 填入，同时提供了 n，可复算"
+      expect:
+        outcome: error
+        code: NORMAL_FORCE_MISMATCH
+        clause: "TL-5.3-2"
+      input:
+        dataset:
+          session_id: "case-G1-N1"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: true
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: 3.13
+          force_vector: [0.42, -0.18, 3.10]
+          force_vector_frame: sensor_0
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            normal_force:
+              type: derived_measurement
+              normal_reference: contact_interface_local
+              normal_vector: [0.8, 0.0, 0.6]
+              normal_vector_frame: sensor_0
+              input_refs: [force_vector]
+              method_id: "myproject:local_normal_v1"
+            force_vector:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+
+    - id: G1-N2
+      kind: negative
+      description: "声明 contact_interface_local 却不给 n，法向不可复算"
+      expect:
+        outcome: error
+        code: NORMAL_VECTOR_MISSING
+        clause: "TL-5.3-9"
+      input:
+        dataset:
+          session_id: "case-G1-N2"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: true
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: 2.196
+          force_vector: [0.42, -0.18, 3.10]
+          force_vector_frame: sensor_0
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            normal_force:
+              type: derived_measurement
+              normal_reference: contact_interface_local
+              input_refs: [force_vector]
+              method_id: "myproject:local_normal_v1"
+            force_vector:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+
+    - id: G1-N3
+      kind: negative
+      description: "n = [0.8, 0, 0.7]，模长 1.0630，不是单位向量（Fn 与 |F·n| 自洽，只违反归一化）"
+      expect:
+        outcome: error
+        code: NORMAL_VECTOR_NOT_UNIT
+        clause: "TL-5.3-4"
+      input:
+        dataset:
+          session_id: "case-G1-N3"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: true
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: 2.506
+          force_vector: [0.42, -0.18, 3.10]
+          force_vector_frame: sensor_0
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            normal_force:
+              type: derived_measurement
+              normal_reference: contact_interface_local
+              normal_vector: [0.8, 0.0, 0.7]
+              normal_vector_frame: sensor_0
+              input_refs: [force_vector]
+              method_id: "myproject:local_normal_v1"
+            force_vector:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+
+# ─────────────────────────────────────────────────────────────
+# G2 · 代理量冒充物理量
+# ─────────────────────────────────────────────────────────────
+
+group_G2:
+  name: "代理量冒充物理量"
+  core_clause: "TL-9.3-1"
+  why_it_matters: >
+    形变图像 RMS 乘一个系数，单位写成 N，看起来就是力。
+    这是 V2 里 daimon_dm_tac 的实际做法（形变代理 × 100）。
+    关键区分：值有没有可追溯的物理标定路径，而不是「数值像不像」。
+
+  cases:
+
+    - id: G2-P1
+      kind: positive
+      description: "只有形变图像，力字段诚实置 null + unsupported，派生特征进 sensor_specific"
+      expect:
+        outcome: pass
+      input:
+        dataset:
+          session_id: "case-G2-P1"
+          time_base: dataset_start
+          frames_of_reference: [*surface_2d]
+          capabilities:
+            contact: true
+            contact_centroid: true
+            normal_force: false
+            force_vector: false
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: [12.4, 8.7]
+          contact_centroid_frame: surface_0
+          normal_force: null
+          force_vector: null
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            contact_centroid:
+              type: derived_measurement
+              centroid_method: pressure_weighted
+              weighting_quantity: "pixel_intensity"
+              input_refs: [raw_sensor_values.image]
+              method_id: "vendor:centroid_v1"
+          sensor_specific:
+            deformation_image_rms:
+              value: 0.37
+              unit: "1"
+              definition: "形变图像灰度 RMS，无量纲；与力无标定关系"
+              method_id: "vendor:rms_v1"
+              namespace: "vendor"
+
+    - id: G2-N1
+      kind: negative
+      description: "normal_force = 0.37 来自图像 RMS，provenance 缺 input_refs 与 method_id"
+      expect:
+        outcome: error
+        code: PROVENANCE_INCOMPLETE
+        clause: "TL-9.3-2"
+      input:
+        dataset:
+          session_id: "case-G2-N1"
+          time_base: dataset_start
+          frames_of_reference: [*surface_2d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: false
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: 0.37
+          force_vector: null
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            normal_force:
+              type: derived_measurement
+              normal_reference: sensor_surface_nominal
+
+    - id: G2-N2
+      kind: negative
+      description: "normal_force = 0.37 但完全没有 provenance 条目"
+      expect:
+        outcome: error
+        code: VALUE_WITHOUT_PROVENANCE
+        clause: "TL-9.2-1"
+      input:
+        dataset:
+          session_id: "case-G2-N2"
+          time_base: dataset_start
+          frames_of_reference: [*surface_2d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: false
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: 0.37
+          force_vector: null
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance: {}
+
+    - id: G2-N3
+      kind: negative
+      description: "用 `proxy` 当来源类型——标准里不存在这一类，代理量不能靠自封类型合法化"
+      expect:
+        outcome: error
+        code: PROVENANCE_TYPE_FORBIDDEN
+        clause: "TL-9.3-1"
+      input:
+        dataset:
+          session_id: "case-G2-N3"
+          time_base: dataset_start
+          frames_of_reference: [*surface_2d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: false
+            force_vector: false
+            torque_vector: false
+            slip_event: true
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: null
+          force_vector: null
+          torque_vector: null
+          slip_event: true
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            slip_event:
+              type: proxy
+              proxy_of: force_vector
+
+# ─────────────────────────────────────────────────────────────
+# G3 · 无能力却有数值
+# ─────────────────────────────────────────────────────────────
+
+group_G3:
+  name: "无能力却有数值"
+  core_clause: "TL-7.3-2"
+  why_it_matters: >
+    能力声明说「我没有力传感」，值却有 3.2 N。
+    这不是精度问题，是声明与数据自相矛盾——其中必有一个是假的。
+
+  cases:
+
+    - id: G3-P1
+      kind: positive
+      description: "能力 false、值 null、不写状态（合法省略）"
+      expect:
+        outcome: pass
+      input:
+        dataset:
+          session_id: "case-G3-P1"
+          time_base: dataset_start
+          frames_of_reference: [*surface_2d]
+          capabilities:
+            contact: true
+            contact_centroid: true
+            normal_force: false
+            force_vector: false
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: [12.4, 8.7]
+          contact_centroid_frame: surface_0
+          normal_force: null
+          force_vector: null
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            contact_centroid:
+              type: derived_measurement
+              centroid_method: pressure_weighted
+              weighting_quantity: "pixel_intensity"
+              input_refs: [raw_sensor_values.image]
+              method_id: "vendor:centroid_v1"
+
+    - id: G3-N1
+      kind: negative
+      description: "capability.normal_force = false，但 normal_force = 3.2"
+      expect:
+        outcome: error
+        code: VALUE_WITHOUT_CAPABILITY
+        clause: "TL-7.3-1"
+      input:
+        dataset:
+          session_id: "case-G3-N1"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: false
+            force_vector: true
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: 3.2
+          force_vector: [0.42, -0.18, 3.10]
+          force_vector_frame: sensor_0
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            normal_force:
+              type: derived_measurement
+              normal_reference: sensor_surface_nominal
+              input_refs: [force_vector]
+              method_id: "myproject:nominal_axis_projection_v1"
+            force_vector:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+
+# ─────────────────────────────────────────────────────────────
+# G4 · 有能力但无状态
+# ─────────────────────────────────────────────────────────────
+
+group_G4:
+  name: "有能力但无状态"
+  core_clause: "TL-7.3-3"
+  why_it_matters: >
+    能力 true、值是 null，却不说是「没采到」还是「采坏了」。
+    下游无法决定是「跳过这一帧」还是「整条流不可信」——这两种处理方式完全不同。
+
+  cases:
+
+    - id: G4-P1
+      kind: positive
+      description: "能力 true、值 null、状态 not_acquired"
+      expect:
+        outcome: pass
+      input:
+        dataset:
+          session_id: "case-G4-P1"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: true
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: null
+          force_vector: [0.42, -0.18, 3.10]
+          force_vector_frame: sensor_0
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_status:
+            normal_force: not_acquired
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            force_vector:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+
+    - id: G4-N1
+      kind: negative
+      description: "能力 true、normal_force = null、完全没有 field_status"
+      expect:
+        outcome: error
+        code: NULL_WITHOUT_STATUS
+        clause: "TL-7.3-2"
+      input:
+        dataset:
+          session_id: "case-G4-N1"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: true
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: null
+          force_vector: [0.42, -0.18, 3.10]
+          force_vector_frame: sensor_0
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            force_vector:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+
+    - id: G4-N2
+      kind: negative
+      description: "值非 null，却声明 not_acquired——状态与值自相矛盾"
+      expect:
+        outcome: error
+        code: STATUS_WITHOUT_NULL
+        clause: "TL-7.2-5"
+      input:
+        dataset:
+          session_id: "case-G4-N2"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: true
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: 3.2
+          force_vector: [0.42, -0.18, 3.10]
+          force_vector_frame: sensor_0
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_status:
+            normal_force: not_acquired
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            normal_force:
+              type: derived_measurement
+              normal_reference: sensor_surface_nominal
+              input_refs: [force_vector]
+              method_id: "myproject:nominal_axis_projection_v1"
+            force_vector:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+
+# ─────────────────────────────────────────────────────────────
+# G5 · 单位合法但坐标语义错误
+# ─────────────────────────────────────────────────────────────
+
+group_G5:
+  name: "单位合法但坐标语义错误"
+  core_clause: "TL-8.1-3"
+  why_it_matters: >
+    12.4 是 mm，类型对，范围合理。但它是「表面上的二维位置」还是「空间中的三维位置」？
+    数字一模一样，物理含义完全不同。JSON Schema 永远查不出这类错误。
+
+  cases:
+
+    - id: G5-P1
+      kind: positive
+      description: "contact_centroid 引用 dimension = 2 的坐标系"
+      expect:
+        outcome: pass
+      input:
+        dataset:
+          session_id: "case-G5-P1"
+          time_base: dataset_start
+          frames_of_reference: [*surface_2d]
+          capabilities:
+            contact: true
+            contact_centroid: true
+            normal_force: false
+            force_vector: false
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: [12.4, 8.7]
+          contact_centroid_frame: surface_0
+          normal_force: null
+          force_vector: null
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            contact_centroid:
+              type: derived_measurement
+              centroid_method: pressure_weighted
+              weighting_quantity: "pixel_intensity"
+              input_refs: [raw_sensor_values.image]
+              method_id: "vendor:centroid_v1"
+
+    - id: G5-N1
+      kind: negative
+      description: "contact_centroid 引用 dimension = 3 的坐标系（二维量装在三维系里）"
+      expect:
+        outcome: error
+        code: FRAME_DIMENSION_MISMATCH
+        clause: "TL-5.2-3"
+      input:
+        dataset:
+          session_id: "case-G5-N1"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: true
+            normal_force: false
+            force_vector: false
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: [12.4, 8.7]
+          contact_centroid_frame: sensor_0
+          normal_force: null
+          force_vector: null
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            contact_centroid:
+              type: derived_measurement
+              centroid_method: pressure_weighted
+              weighting_quantity: "pixel_intensity"
+              input_refs: [raw_sensor_values.image]
+              method_id: "vendor:centroid_v1"
+
+    - id: G5-N2
+      kind: negative
+      description: "force_vector 引用一个根本没声明的坐标系"
+      expect:
+        outcome: error
+        code: FRAME_NOT_DECLARED
+        clause: "TL-8.1-1"
+      input:
+        dataset:
+          session_id: "case-G5-N2"
+          time_base: dataset_start
+          frames_of_reference: [*surface_2d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: false
+            force_vector: true
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: null
+          force_vector: [0.42, -0.18, 3.10]
+          force_vector_frame: robot_base_0
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            force_vector:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+
+    - id: G5-N3
+      kind: negative
+      description: "slip_velocity 引用一个 dimension = 2 但 y 轴是出平面法向的坐标系"
+      expect:
+        outcome: error
+        code: FRAME_OUT_OF_PLANE
+        clause: "TL-5.7-2"
+      input:
+        dataset:
+          session_id: "case-G5-N3"
+          time_base: dataset_start
+          frames_of_reference: [*bad_2d_out_of_plane]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: false
+            force_vector: false
+            torque_vector: false
+            slip_event: true
+            slip_velocity: true
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: null
+          force_vector: null
+          torque_vector: null
+          slip_event: true
+          slip_velocity: [1.2, 0.3]
+          slip_velocity_frame: surface_bad
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            slip_event:
+              type: model_inference
+              method_id: "vendor:slip_threshold_v1"
+            slip_velocity:
+              type: derived_measurement
+              input_refs: [raw_sensor_values.image]
+              method_id: "vendor:optical_flow_v1"
+
+# ─────────────────────────────────────────────────────────────
+# G6 · 旧数据错误迁移
+# ─────────────────────────────────────────────────────────────
+
+group_G6:
+  name: "旧数据错误迁移"
+  core_clause: "TL-11.3-1"
+  why_it_matters: >
+    V2 的 force_magnitude 可能是法向力，也可能是合力模长。
+    迁移工具如果直接搬过去，等于替原始数据做了一个它无法支撑的判断。
+    错在「推断」，不错在「数值」。
+
+  cases:
+
+    - id: G6-P1
+      kind: positive
+      description: "force_magnitude 3.2 迁到 null + unknown_for_migration，原值保留在 sensor_specific，审计有记录"
+      expect:
+        outcome: pass
+      input:
+        dataset:
+          session_id: "case-G6-P1"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: false
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+          migration:
+            tool: "tlabel-migrate"
+            tool_version: "1.0.0"
+            source_spec_version: "2.0.0"
+            audit:
+              - field: force_magnitude
+                original_value: 3.2
+                original_unit: "N"
+                original_method: "unknown"
+                target_location: "sensor_specific.legacy_force_magnitude"
+                reason: "V2 未区分法向力与合力模长，无法确定对应法向"
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: null
+          force_vector: null
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+          field_status:
+            normal_force: unknown_for_migration
+          sensor_specific:
+            legacy_force_magnitude:
+              value: 3.2
+              unit: "N"
+              definition: "V2 force_magnitude 原值，语义未定（法向力或合力模长）"
+              method_id: "tlabel-migrate:legacy_passthrough_v1"
+              namespace: "tlabel.v2"
+
+    - id: G6-N1
+      kind: negative
+      description: "V2 的 force_magnitude 3.2 被直接写成 normal_force = 3.2"
+      expect:
+        outcome: error
+        code: MIGRATION_INFERRED
+        clause: "TL-11.3-1"
+      input:
+        dataset:
+          session_id: "case-G6-N1"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: false
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+          migration:
+            tool: "tlabel-migrate"
+            tool_version: "1.0.0"
+            source_spec_version: "2.0.0"
+            audit: []
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: 3.2
+          force_vector: null
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+            normal_force:
+              type: derived_measurement
+              normal_reference: sensor_surface_nominal
+              input_refs: [legacy_force_magnitude]
+              method_id: "tlabel-migrate:direct_copy_v1"
+
+    - id: G6-N2
+      kind: negative
+      description: "原生 V3.0 数据（无 migration 块）却出现 unknown_for_migration"
+      expect:
+        outcome: error
+        code: MIGRATION_STATE_IN_NATIVE
+        clause: "TL-7.2-3"
+      input:
+        dataset:
+          session_id: "case-G6-N2"
+          time_base: dataset_start
+          frames_of_reference: [*sensor_3d]
+          capabilities:
+            contact: true
+            contact_centroid: false
+            normal_force: true
+            force_vector: false
+            torque_vector: false
+            slip_event: false
+            slip_velocity: false
+            temperature: false
+        frame:
+          timestamp_s: 0.033
+          contact: true
+          contact_centroid: null
+          normal_force: null
+          force_vector: null
+          torque_vector: null
+          slip_event: null
+          slip_velocity: null
+          temperature: null
+          field_provenance:
+            contact:
+              type: direct_measurement
+              sensor_or_channel_id: "sensor_0.ch0"
+          field_status:
+            normal_force: unknown_for_migration
+
+# ─────────────────────────────────────────────────────────────
+# 汇总
+# ─────────────────────────────────────────────────────────────
+
+# ─────────────────────────────────────────────────────────────
+# G7 多实例与时间语义（TL-9.6 / TL-9.7）
+# ─────────────────────────────────────────────────────────────
+#
+# 这一组的存在理由：时间语义错了**没有症状**。每一帧的 timestamp_s 单看都
+# 合法，错的是帧与帧之间的关系。三个实现分别用「全局一个 prev_ts」「按实例
+# 分组」「按 (实例, 基准) 分组」，在同一份数据上会给出三种结论，而且谁都不
+# 会报错。所以必须把正确结论钉成向量。
+
+group_G7:
+  name: 多实例与时间语义
+  core_clause: TL-9.7-3
+  why_it_matters: |
+    两个传感器各自从 t=0 开始采样，是真实采集里最常见的形态（两台采集卡、
+    两个驱动）。如果实现用全局单变量比较时间戳，第二路的 0.0 会被判成
+    「比第一路的 0.033 递减」——合法数据被拒，生产者只能去改时间戳，
+    那时标准就已经在制造错误了。
+    反过来，同一实例的时间基准中途变化也必须拦住：两段数据会被拼成一条
+    错误的时间轴，而且没有任何一帧单独看是错的。
+  cases:
+  - id: G7-P1
+    kind: positive
+    description: 两个实例各自从 t=0 开始采样，时间轴互不干扰
+    expect:
+      outcome: pass
+    input:
+      dataset:
+        session_id: case-G7-P1
+        time_base: dataset_start
+        frames_of_reference:
+        - frame_id: sensor_0
+          dimension: 3
+          frame_type: sensor_local
+          handedness: right
+          axes:
+            x: tangential_1
+            y: tangential_2
+            z: nominal_surface_normal
+          reference_object: sensor_sensitive_surface
+        capabilities:
+          contact: true
+          contact_centroid: false
+          normal_force: true
+          force_vector: false
+          torque_vector: false
+          slip_event: false
+          slip_velocity: false
+          temperature: false
+        instances:
+        - instance_id: finger_0
+        - instance_id: finger_1
+      frames:
+      - timestamp_s: 0.0
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_0
+      - timestamp_s: 0.033
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_0
+      - timestamp_s: 0.0
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_1
+      - timestamp_s: 0.033
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_1
+  - id: G7-P2
+    kind: positive
+    description: "实例 finger_1 在 instances 里声明 time_base=device_clock，它的帧用这个值"
+    expect:
+      outcome: pass
+    input:
+      dataset:
+        session_id: case-G7-P2
+        time_base: dataset_start
+        frames_of_reference:
+        - frame_id: sensor_0
+          dimension: 3
+          frame_type: sensor_local
+          handedness: right
+          axes:
+            x: tangential_1
+            y: tangential_2
+            z: nominal_surface_normal
+          reference_object: sensor_sensitive_surface
+        capabilities:
+          contact: true
+          contact_centroid: false
+          normal_force: true
+          force_vector: false
+          torque_vector: false
+          slip_event: false
+          slip_velocity: false
+          temperature: false
+        instances:
+        - instance_id: finger_0
+        - instance_id: finger_1
+          time_base: device_clock
+      frames:
+      - timestamp_s: 0.0
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_0
+      - timestamp_s: 0.0
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_1
+        time_base: device_clock
+  - id: G7-N1
+    kind: negative
+    description: 数据集声明了两个实例，某一帧没有 instance_id——这一帧属于谁无从判断
+    expect:
+      outcome: error
+      code: KEY_MISSING
+      clause: TL-9.6-1
+    input:
+      dataset:
+        session_id: case-G7-N1
+        time_base: dataset_start
+        frames_of_reference:
+        - frame_id: sensor_0
+          dimension: 3
+          frame_type: sensor_local
+          handedness: right
+          axes:
+            x: tangential_1
+            y: tangential_2
+            z: nominal_surface_normal
+          reference_object: sensor_sensitive_surface
+        capabilities:
+          contact: true
+          contact_centroid: false
+          normal_force: true
+          force_vector: false
+          torque_vector: false
+          slip_event: false
+          slip_velocity: false
+          temperature: false
+        instances:
+        - instance_id: finger_0
+        - instance_id: finger_1
+      frames:
+      - timestamp_s: 0.0
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_0
+      - timestamp_s: 0.033
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+  - id: G7-N2
+    kind: negative
+    description: 帧声明 instance_id=finger_2，但 instances 里只有 finger_0 / finger_1
+    expect:
+      outcome: error
+      code: INSTANCE_NOT_DECLARED
+      clause: TL-9.6-1
+    input:
+      dataset:
+        session_id: case-G7-N2
+        time_base: dataset_start
+        frames_of_reference:
+        - frame_id: sensor_0
+          dimension: 3
+          frame_type: sensor_local
+          handedness: right
+          axes:
+            x: tangential_1
+            y: tangential_2
+            z: nominal_surface_normal
+          reference_object: sensor_sensitive_surface
+        capabilities:
+          contact: true
+          contact_centroid: false
+          normal_force: true
+          force_vector: false
+          torque_vector: false
+          slip_event: false
+          slip_velocity: false
+          temperature: false
+        instances:
+        - instance_id: finger_0
+        - instance_id: finger_1
+      frames:
+      - timestamp_s: 0.0
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_0
+      - timestamp_s: 0.033
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_2
+  - id: G7-N3
+    kind: negative
+    description: 同一实例的两帧用了不同 time_base——两段数据会被拼成错误的时间轴
+    expect:
+      outcome: error
+      code: TIME_BASE_INCONSISTENT
+      clause: TL-9.7-4
+    input:
+      dataset:
+        session_id: case-G7-N3
+        time_base: dataset_start
+        frames_of_reference:
+        - frame_id: sensor_0
+          dimension: 3
+          frame_type: sensor_local
+          handedness: right
+          axes:
+            x: tangential_1
+            y: tangential_2
+            z: nominal_surface_normal
+          reference_object: sensor_sensitive_surface
+        capabilities:
+          contact: true
+          contact_centroid: false
+          normal_force: true
+          force_vector: false
+          torque_vector: false
+          slip_event: false
+          slip_velocity: false
+          temperature: false
+      frames:
+      - timestamp_s: 0.0
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        time_base: dataset_start
+      - timestamp_s: 0.033
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        time_base: unix_epoch
+  - id: G7-N4
+    kind: negative
+    description: 实例没声明覆盖，却用了 dataset_start 之外的 device_clock
+    expect:
+      outcome: error
+      code: TIME_BASE_INCONSISTENT
+      clause: TL-9.6-4
+    input:
+      dataset:
+        session_id: case-G7-N4
+        time_base: dataset_start
+        frames_of_reference:
+        - frame_id: sensor_0
+          dimension: 3
+          frame_type: sensor_local
+          handedness: right
+          axes:
+            x: tangential_1
+            y: tangential_2
+            z: nominal_surface_normal
+          reference_object: sensor_sensitive_surface
+        capabilities:
+          contact: true
+          contact_centroid: false
+          normal_force: true
+          force_vector: false
+          torque_vector: false
+          slip_event: false
+          slip_velocity: false
+          temperature: false
+        instances:
+        - instance_id: finger_0
+        - instance_id: finger_1
+      frames:
+      - timestamp_s: 0.0
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_0
+      - timestamp_s: 0.0
+        contact: true
+        contact_centroid: null
+        normal_force: 3.2
+        force_vector: null
+        torque_vector: null
+        slip_event: null
+        slip_velocity: null
+        temperature: null
+        field_provenance:
+          contact:
+            type: direct_measurement
+            sensor_or_channel_id: sensor_0.ch0
+          normal_force:
+            type: derived_measurement
+            normal_reference: sensor_surface_nominal
+            input_refs:
+            - raw_axial
+            method_id: conf:nominal_projection_v1
+        instance_id: finger_1
+        time_base: device_clock
+
+summary:
+  groups: 7
+  total_cases: 26
+  positive: 8
+  negative: 18
+  note: >
+    正例用来防止「校验器过严」——一个把所有数据都判为错误的校验器同样不合格。
+    反例用来防止「校验器过松」——一个只查类型和单位的校验器会放行全部 13 个反例。

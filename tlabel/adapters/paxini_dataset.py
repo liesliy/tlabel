@@ -52,6 +52,72 @@ class PaxiniAdapter(BaseAdapter):
     def supported_extensions(self):
         return [".h5", ".hdf5"]
 
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: PXCap 是沿 taxel 序号排布的压力阵列，上游 `contacts` 已经把每个区域
+    #: 的 state / mean_force / contact_ratio 算好了。本适配器只做跨区域聚合，
+    #: 不做单点信号处理——所以来源链条里「区域级」是上游、「数据集级」是这里。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact = 任一区域的 state 不是 no_contact。
+        # 注意这是「任一区域」，不是「合力超阈值」——只要有一个区域报接触
+        # 就算接触，灵敏度高但会放大单区域误判。
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["region_contacts"],
+            "method_id": "paxini_dataset_any_region_contact",
+            "method_params": {"rule": "any(region.state != 'no_contact')"},
+        },
+        # normal_force = 所有「非 no_contact」区域的 mean_force 平均值。
+        #
+        # 这是**区域平均压力**，不是某一点的接触法向力。V2 的 force_magnitude
+        # 语义是「力的大小」，多区域时取均值是合理的汇总；但桥接成 V3 的
+        # normal_force（单点接触法向力）后语义变窄了。这是桥接层的映射缺口，
+        # 不是适配器的错——真实的多点接触在 V3 里应该走 instances（TL-9.6）。
+        "normal_force": {
+            "type": "derived_measurement",
+            "input_refs": ["region_contacts"],
+            "method_id": "paxini_dataset_mean_region_force",
+            "method_params": {"aggregation": "mean_over_active_regions"},
+            "normal_reference": "sensor_surface_nominal",
+        },
+        # slip_event 直接来自上游的 slip_detected 标志，本适配器没有参与判定
+        # ——不知道上游用了什么判据（质心偏移？力变化率？阈值多少？）。
+        # 说成 derived 会把上游的未知方法伪装成我们的已知算法。
+        "slip_event": {
+            "type": "externally_supplied",
+            "source_id": "paxini_pxcap/slip_detected",
+        },
+    }
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """三个字段的来源。contact_centroid / force_vector 恒 None，不写条目。"""
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    SENSOR_SPECIFIC_META = {
+        "right_regions": {"unit": "1",
+                "definition": "右手各传感器的分区接触状态字典（传感器名 → 区域列表），"
+                              "区域编号是数据集自定义分区，不是解剖学命名",
+                "method_id": "paxini_dataset_region_contacts_right"},
+        "left_regions": {"unit": "1",
+                "definition": "左手各传感器的分区接触状态字典，分区口径同右手",
+                "method_id": "paxini_dataset_region_contacts_left"},
+        "centroid_normalized": {"unit": "1",
+                "definition": "压力加权质心在 taxel 序号方向上的归一化位置 [0,1]；"
+                              "只有一维，y 方向未测，不是二维坐标",
+                "method_id": "paxini_dataset_centroid_1d_normalized"},
+        "deformation_proxy": {"unit": "1",
+                "definition": "压力均值（与 force_magnitude 同源），仅作形变程度的"
+                              "无量纲代理，不是毫米位移",
+                "method_id": "paxini_dataset_pressure_mean_as_deformation_proxy"},
+        "phase_inferred": {"unit": "1",
+                "definition": "由接触/滑移状态推得的阶段标签（stable_contact/slip/retract）",
+                "method_id": "paxini_dataset_infer_phase"},
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        return self.SENSOR_SPECIFIC_META
+
     def extract_schema(self, raw_frame_data) -> TLabelSchemaV2:
         """将原始数据帧转换为 TLabel Schema V2（14维）
 
@@ -79,9 +145,23 @@ class PaxiniAdapter(BaseAdapter):
         contact = float(tlabel_v2["contact"]) > 0.5
         centroid_x = tlabel_v2.get("centroid_x", 0.5)
 
+        # v3.0：三处「有值但是假的」改成 null，真实数值移到 sensor_specific。
+        #
+        # contact_centroid：PXCap 是沿 taxel 序号排布的一维阵列，`centroid_x`
+        #   是「力加权位置在数组上的归一化坐标」。V3 的 contact_centroid 是
+        #   二维平面坐标（mm），x/y 都有物理含义。这里只有一维，且没有 taxel
+        #   物理间距，硬拼成 `[x, 0.0]` 等于宣称「y 坐标是 0」——而 y 根本没测。
+        #
+        # object_deformation：原实现直接复制 force_magnitude（`deformation_magnitude`
+        #   和 `force_magnitude` 在 22 维里就是同一个 `nf_mag`）。压力均值不是
+        #   物体形变，两者单位都不同。
+        #
+        # manipulation_phase：`_infer_phase` 返回 stable_contact / slip / retract，
+        #   而 V2 合法枚举是 pre_contact/approach/grasp/lift/hold/place，一个都
+        #   对不上。硬映射（stable_contact → hold）是语义猜测，留给标注者。
         return TLabelSchemaV2(
             contact=contact,
-            contact_centroid=[float(centroid_x), 0.0] if contact else None,
+            contact_centroid=None,
             contact_region=None,
             force_magnitude=float(tlabel_v2["force_magnitude"]),
             force_vector=None,  # L2: 无法测3D力
@@ -90,7 +170,7 @@ class PaxiniAdapter(BaseAdapter):
             slip_velocity=None,
             manipulation_phase=None,
             texture_class=None,
-            object_deformation=float(tlabel_v2["deformation_magnitude"]),
+            object_deformation=None,
             temperature=None,
             confidence=self._compute_confidence(
                 any(c["state"] != "no_contact" for c in raw_frame_data["contacts"]),
@@ -104,21 +184,33 @@ class PaxiniAdapter(BaseAdapter):
 
         判定口径：以 load() 实际产出的帧内容为准，不按 extract_schema 的
         理论能力。compliance_level 是帧级元字段，不属于能力键（S-7.4-2）。
-        帕西尼压力阵列数据集。压力阵列无法测 3D 力方向；object_deformation
-        实为压力均值代理量，不是物理形变。
+        帕西尼压力阵列数据集。压力阵列无法测 3D 力方向。
+
+        v3.0 修正：`contact_centroid` / `object_deformation` / `manipulation_phase`
+        三项从 True 改为 False。原先声明 True 但产出的值分别是「一维位置拼成
+        二维」「压力均值冒充形变」「枚举对不上的自造标签」，属于「声明了却
+        给不出合规值」——校验器会报 NULL_WITHOUT_STATUS，下游会拿到假数据。
+
+        `force_magnitude` 保持 True：`nf_mag` 是基线减除后超过接触阈值的
+        taxel 力均值。单位是否为牛顿取决于 HDF5 里 tactile/data 的原始单位，
+        这一点尚未用真实文件确认，已记在切片卡里待验证。
         """
         return {
             "contact": True,
-            "contact_centroid": True,
+            "contact_centroid": False,
             "contact_region": False,
-            "force_magnitude": True,  # 由压力阵列均值映射，非标定牛顿值
+            "force_magnitude": True,  # 由压力阵列均值映射
             "force_vector": False,
             "torque_vector": False,
             "slip_event": True,  # 真实滑移检测（质心偏移 + 力变化率）
             "slip_velocity": False,
+            # v3.0：True。V2 闭集里没有 _infer_phase 产出的 stable_contact /
+            # slip / retract，所以这些值塞不进 schema_v2（会触发闭集校验），
+            # 只能落在帧级属性上。V3 改成开放词表后它们本来就合法，
+            # 桥接层会从帧级回退读取。声明 False 等于把真实产出的数据说成没有。
             "manipulation_phase": True,
             "texture_class": False,
-            "object_deformation": True,  # pressure proxy, not physical deformation
+            "object_deformation": False,
             "temperature": False,
             "confidence": True,
         }
@@ -235,6 +327,12 @@ class PaxiniAdapter(BaseAdapter):
             sensor_specific = {
                 "right_regions": {sensor_names[i]: r_contacts[i] for i in range(min(len(sensor_names), len(r_contacts)))},
                 "left_regions": {sensor_names[i]: l_contacts[i] for i in range(min(len(sensor_names), len(l_contacts)))},
+                # v3.0：以下三项在 V2 里曾冒充标准字段，现在退到传感器特有区。
+                # 它们不是垃圾——一维位置和压力均值对分析有用，只是不该顶着
+                # 一个语义不符的标准字段名出现。
+                "centroid_normalized": round(float(tlabel_v2.get("centroid_x", 0.5)), 4),
+                "deformation_proxy": round(float(tlabel_v2.get("deformation_magnitude", 0.0)), 4),
+                "phase_inferred": phase,
             }
 
             frame = TLabelFrame(
@@ -284,6 +382,10 @@ class PaxiniAdapter(BaseAdapter):
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
             sensor_id="paxini_pxcap",
+            field_provenance=self.get_field_provenance(),
+            # v3.0：sensor_specific 元数据随数据走，桥接层按它把裸值
+            # 包装成 TL-9.5-3 要求的五键结构。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )
 
     @staticmethod

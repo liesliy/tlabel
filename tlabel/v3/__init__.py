@@ -9,8 +9,13 @@ TLabel V3.0 参考实现
     migrate    V2 → V3 迁移
 
 用法：
-    from tlabel.v3 import validate, validate_frame
+    from tlabel.v3 import assess, validate, validate_frame
 
+    # 判级：跑遍所有层级，算出这份数据实际达到哪一级（TL-10.2-1 / TL-10.2-4）
+    report = assess(dataset)
+    print(report.achieved_level, report.conformant)
+
+    # 按指定层级查：只跑该层的检查，不判级
     report = validate(dataset, level="core")
     if not report.ok:
         for f in report.errors:
@@ -27,7 +32,8 @@ from .schema import (  # noqa: F401
     EXTENSION_STATES,
     SPEC_VERSION,
 )
-from .validator import Finding, Report, validate, validate_frame  # noqa: F401
+from .deserialize import to_tlabel_data  # noqa: F401
+from .validator import Finding, Report, assess, validate, validate_frame  # noqa: F401
 
 __all__ = [
     "ALL_FIELDS",
@@ -40,6 +46,8 @@ __all__ = [
     "SPEC_VERSION",
     "Finding",
     "Report",
+    "assess",
+    "to_tlabel_data",
     "validate",
     "validate_frame",
 ]

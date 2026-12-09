@@ -133,6 +133,104 @@ class DataAdapterBase(ABC):
         """
         pass
 
+    def get_frames_of_reference(self) -> List[Dict[str, Any]]:
+        """返回坐标系声明列表（V3 TL-8.1-2）。
+
+        形如::
+
+            [{
+                "frame_id": "touchd_sensor_surface",
+                "dimension": 3,
+                "frame_type": "sensor_local",
+                "handedness": "right",
+                "axes": {"x": ..., "y": ..., "z": "nominal_surface_normal"},
+                "reference_object": "ToucHD-Force sensor contact surface",
+            }]
+
+        桥接层（``v3/serialize._resolve_field_frames``）按**维度唯一性**把
+        坐标系赋给对应字段：只有一个 3D 坐标系时，force_vector /
+        torque_vector 都用它；只有一个 2D 坐标系时 contact_centroid 用它。
+        同维度出现多个就要求帧级显式指定，否则报歧义。
+
+        **默认返回空列表，表示「这个适配器没有坐标系信息」。** 桥接后
+        force_vector 会因缺 frame 引用被 ``FRAME_NOT_DECLARED`` 拦下——
+        这是期望行为：坐标轴说不清的三维力，下游没法用，也不该假装能用。
+
+        为什么是空列表而不是 None：调用方可以直接遍历，不用先判空。
+        语义上「没有坐标系」和「不知道有没有」在这里等价，都是空。
+        """
+        return []
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        """返回 `sensor_specific` 每个键的元数据（V3 TL-9.5-3）。
+
+        Extended 等级要求 `sensor_specific` 的每个条目是含五键的结构化对象：
+        `value` / `unit` / `definition` / `method_id` / `namespace`。适配器
+        产出的通常是裸值（`"grid_region": "left_finger_top_3x3"`），桥接层
+        用这里声明的元数据把它包装成完整条目。
+
+        形如::
+
+            {
+                "grid_region": {
+                    "unit": "1",
+                    "definition": "6x6 taxel grid 上的一块 3x3 子区",
+                    "method_id": "grabette_grid_partition_by_max_taxel",
+                    "namespace": "grabette",   # 可省，默认用适配器名
+                },
+            }
+
+        **默认返回空 dict，表示「这个适配器没写元数据」。** 桥接层会把裸值
+        原样带过，校验器报 `SENSOR_SPECIFIC_UNSTRUCTURED`——这是期望行为：
+        不写 `definition` 就没人知道这个键是什么，包装成空壳只会让下游以为
+        它看得懂。
+
+        为什么元数据集中在这里而不是逐处改产出代码：同一个键常在 `load()`
+        的多条分支里被写（有 Tac3D / 没 Tac3D 两条路径），逐处改要重复写
+        同样的说明，漏一处就少一个键。集中一份，产出代码不用动。
+        """
+        return {}
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """返回字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+
+        这是 V3 相对 V2 新增的一层信息：V2 只记录「值是多少」，V3 还要求
+        记录「这个值怎么来的」。形如：
+
+            {
+                "force_vector": {
+                    "type": "direct_measurement",
+                    "sensor_or_channel_id": "touchd/force_xyz_raw_N",
+                },
+                "normal_force": {
+                    "type": "derived_measurement",
+                    "input_refs": ["force_vector"],
+                    "method_id": "normal_component_z",
+                },
+            }
+
+        `type` 必须是 TL-9.3 的五类之一（direct_measurement /
+        derived_measurement / model_inference / human_annotation /
+        externally_supplied），且携带该类必需的记录项：
+
+            direct_measurement  → sensor_or_channel_id
+            derived_measurement → input_refs + method_id
+            model_inference     → method_id
+            human_annotation    → annotator_id
+            externally_supplied → source_id
+
+        **默认返回 None，表示「这个适配器没说」。** 桥接层据此不填
+        `field_provenance`，校验器报 `VALUE_WITHOUT_PROVENANCE`（TL-9.2-1）。
+
+        为什么不给一个通用兜底：capability=true 只说明「能测这个量」，
+        不说明「这一次是怎么测出来的」。从 capability 推断来源是编造，
+        而编造的来源比没有来源更坏——它让不可复现的数据看起来可复现。
+
+        子类只在**确实知道**值的产生方式时 override。不确定就不写，
+        让校验器报出来，比写一个猜的强。
+        """
+        return None
+
     def build_provenance(self, raw_frame_data: Any = None) -> Optional[Dict[str, Any]]:
         """根据传感器信息自动填充 provenance 最小元数据（v0.21.0）
 
@@ -274,6 +372,54 @@ class SensorAdapterBase(ABC):
     def get_sensor_info(self) -> Dict[str, Any]:
         """返回传感器元信息"""
         pass
+
+    def get_frames_of_reference(self) -> List[Dict[str, Any]]:
+        """返回坐标系声明列表（V3 TL-8.1-2）。
+
+        形如::
+
+            [{
+                "frame_id": "touchd_sensor_surface",
+                "dimension": 3,
+                "frame_type": "sensor_local",
+                "handedness": "right",
+                "axes": {"x": ..., "y": ..., "z": "nominal_surface_normal"},
+                "reference_object": "ToucHD-Force sensor contact surface",
+            }]
+
+        桥接层（``v3/serialize._resolve_field_frames``）按**维度唯一性**把
+        坐标系赋给对应字段：只有一个 3D 坐标系时，force_vector /
+        torque_vector 都用它；只有一个 2D 坐标系时 contact_centroid 用它。
+        同维度出现多个就要求帧级显式指定，否则报歧义。
+
+        **默认返回空列表，表示「这个适配器没有坐标系信息」。** 桥接后
+        force_vector 会因缺 frame 引用被 ``FRAME_NOT_DECLARED`` 拦下——
+        这是期望行为：坐标轴说不清的三维力，下游没法用，也不该假装能用。
+
+        为什么是空列表而不是 None：调用方可以直接遍历，不用先判空。
+        语义上「没有坐标系」和「不知道有没有」在这里等价，都是空。
+        """
+        return []
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        """返回 `sensor_specific` 每个键的元数据（V3 TL-9.5-3）。
+
+        与 DataAdapterBase.get_sensor_specific_meta 行为一致：默认空 dict
+        表示「没写元数据」，桥接层原样带过，校验器报
+        `SENSOR_SPECIFIC_UNSTRUCTURED`。
+        """
+        return {}
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """返回字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+
+        与 DataAdapterBase.get_field_provenance 行为一致：默认 None 表示
+        「没说」，桥接层不填，校验器报 `VALUE_WITHOUT_PROVENANCE`。
+
+        实时传感器比文件数据集更容易说清来源——值就是从哪个通道读出来的。
+        但「容易」不等于「可以不写」：不写就没法和其他数据比较。
+        """
+        return None
 
     def build_provenance(self, raw_frame_data: Any = None) -> Optional[Dict[str, Any]]:
         """根据传感器信息自动填充 provenance 最小元数据（v0.21.0）

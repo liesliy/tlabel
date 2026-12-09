@@ -1,0 +1,124 @@
+{
+  "spec_version": "3.0.0",
+  "time_base": "dataset_start",
+  "capabilities": {
+    "contact": true,
+    "contact_centroid": true,
+    "normal_force": true,
+    "force_vector": true,
+    "torque_vector": false,
+    "slip_event": true,
+    "slip_velocity": false,
+    "temperature": false,
+    "manipulation_phase": false,
+    "contact_region": false,
+    "texture_class": false,
+    "object_deformation": false
+  },
+  "frames": [
+    {
+      "contact": true,
+      "contact_centroid": [
+        10.0,
+        20.0
+      ],
+      "normal_force": 1.5,
+      "force_vector": [
+        0.1,
+        0.2,
+        1.47
+      ],
+      "torque_vector": null,
+      "slip_event": false,
+      "slip_velocity": null,
+      "temperature": null,
+      "manipulation_phase": "idle",
+      "contact_region": null,
+      "texture_class": null,
+      "object_deformation": null,
+      "force_magnitude": null,
+      "confidence": null,
+      "compliance_level": null,
+      "timestamp_s": 0.0,
+      "field_status": {
+        "torque_vector": "unsupported",
+        "slip_velocity": "unsupported",
+        "temperature": "unsupported"
+      },
+      "contact_centroid_frame": "contact_plane",
+      "force_vector_frame": "sensor_3d",
+      "field_provenance": {
+        "contact": {
+          "type": "derived_measurement",
+          "method_id": "contact_threshold_v1",
+          "input_refs": [
+            "normal_force",
+            "contact_centroid"
+          ]
+        },
+        "contact_centroid": {
+          "type": "direct_measurement",
+          "sensor_or_channel_id": "ch0",
+          "centroid_method": "pressure_weighted",
+          "weighting_quantity": "normal_force"
+        },
+        "normal_force": {
+          "type": "direct_measurement",
+          "sensor_or_channel_id": "ch0",
+          "measurement_axis": "sensor_3d.z",
+          "normal_reference": "sensor_surface_nominal"
+        },
+        "force_vector": {
+          "type": "direct_measurement",
+          "sensor_or_channel_id": "ch0"
+        },
+        "slip_event": {
+          "type": "derived_measurement",
+          "method_id": "slip_threshold_v1",
+          "input_refs": [
+            "force_vector"
+          ]
+        }
+      }
+    }
+  ],
+  "session_id": "demo_ep_000",
+  "provenance": {
+    "device": {
+      "model": "DEMO-1",
+      "manufacturer": "TLabel",
+      "firmware": "1.0.0"
+    },
+    "capture": {
+      "method": "synthetic"
+    }
+  },
+  "frames_of_reference": [
+    {
+      "frame_id": "contact_plane",
+      "dimension": 2,
+      "frame_type": "sensor_local",
+      "handedness": "right",
+      "axes": {
+        "x": "切平面内 x 轴（右手系）",
+        "y": "切平面内 y 轴（右手系）"
+      },
+      "reference_object": "sensor 表面"
+    },
+    {
+      "frame_id": "sensor_3d",
+      "dimension": 3,
+      "frame_type": "sensor_local",
+      "handedness": "right",
+      "axes": {
+        "x": "切平面内 x 轴",
+        "y": "切平面内 y 轴",
+        "z": "传感器外法向"
+      },
+      "reference_object": "sensor 表面"
+    }
+  ],
+  "notes": [
+    "force_magnitude → normal_force 是语义澄清不是改名：请确认该适配器产出的是法向分量 |F·n|，不是三轴合力模长 ‖F‖"
+  ]
+}

@@ -9,7 +9,7 @@
 [![DOI](https://zenodo.org/badge/doi/10.5281/zenodo.22227847.svg)](https://doi.org/10.5281/zenodo.22227847)
 [![中文文档](https://img.shields.io/badge/README-中文-red)](README_CN.md)
 
-TLabel is the first cross-sensor tactile annotation schema with capability declarations and Compliance Level stratification. It enables heterogeneous tactile sensors — regardless of operating principle — to produce compatible 14-dimensional semantic annotations while preserving their unique strengths.
+TLabel is a cross-sensor tactile annotation schema built on explicit capability declarations and conformance levels. It lets heterogeneous tactile sensors — regardless of operating principle — produce compatible annotations in one shared structure while preserving their unique strengths.
 
 > **TL;DR** — The Unicode for tactile data: one standard schema, every sensor.
 
@@ -17,9 +17,9 @@ TLabel is the first cross-sensor tactile annotation schema with capability decla
 
 Tactile datasets today ship as raw sensor signals without semantic annotations. Each sensor type demands its own ad-hoc processing, and results from different sensors cannot be compared or fused. TLabel addresses this by:
 
-- **Standardizing annotations** — 14 dimensions covering spatial, mechanical, surface, dynamic, and meta perceptions
-- **Declaring capabilities** — each adapter explicitly states which dimensions it can and cannot annotate
-- **Stratifying compliance** — Compliance Level (L1–L4) ensures every sensor participates at its appropriate information density
+- **Standardizing annotations** — 8 core fields covering contact, geometry, force, slip, and temperature, plus 4 optional extensions
+- **Declaring capabilities** — each adapter explicitly states which fields it can and cannot annotate
+- **Stratifying conformance** — Structural / Core / Extended levels ensure every sensor participates at its appropriate information density; only Core or Extended may claim conformance
 - **Enabling cross-sensor comparison** through a shared output format
 
 ## Quick Start
@@ -54,11 +54,11 @@ data.review()  # Bilingual annotation panel (Chinese / English)
 ### Export to training formats
 
 ```python
-data.export("output.json")              # JSON / CSV
+data.export("output.json")              # TLabel v3.0 spec JSON (sole export path)
 data.export_ftp1("output.zarr")         # FTP-1 Zarr for foundation models
 
 from tlabel.converters import tlabel_to_lerobot
-tlabel_to_lerobot("annotations.json", "lerobot_episode/")  # LeRobot
+tlabel_to_lerobot(data, "lerobot_episode/")  # LeRobot (writes back in place)
 ```
 
 ### CLI
@@ -79,26 +79,31 @@ pip install tlabel[ftp1]          # FTP-1 export (zarr)
 pip install tlabel[all]           # Everything
 ```
 
-## Schema — 14 Dimensions, 4 Compliance Levels
+## Schema — 8 Core Fields, 3 Conformance Levels
 
-TLabel defines **14 semantic dimensions** with **Compliance Levels (L1–L4)** indicating annotation completeness:
+TLabel V3.0 defines **8 core fields** and 4 optional extension fields. Three levels describe how much of the specification a dataset actually satisfies:
 
-| Level | Name | Required Fields | Example Sensors |
-|-------|------|----------------|-----------------|
-| **L1** | Basic Tactile | contact, centroid, slip, confidence | Single-point resistive, proximity |
-| **L2** | Force-Aware | L1 + force_magnitude | Paxini, YCB-Slide, GelSight |
-| **L3** | Full-Vector | L2 + force_vector [3D] | ToucHD, calibrated DM-TAC |
-| **L4** | Rich-Semantic | L3 + all optional fields | BioTac, next-gen multimodal |
+| Level | What is checked | Conformance |
+|-------|-----------------|-------------|
+| **Structural** | Keys, types, and unit codes only | **Not** a conformance level (TL-10.2-2) |
+| **Core** | Structural + capability/value/status consistency, value-level provenance, measurement context, coordinate semantics, extension container shape, multi-instance and time semantics | ✅ Conformant |
+| **Extended** | Core + every `sensor_specific` entry fully structured (5-key form, TL-9.5-3) | ✅ Conformant |
 
-The 14 dimensions span: `contact`, `contact_centroid`, `force_magnitude`, `slip_event`, `confidence`, `compliance_level`, `contact_region`, `force_vector`, `torque_vector`, `slip_velocity`, `manipulation_phase`, `texture_class`, `object_deformation`, `temperature`.
+**Core fields (8):** `contact` · `contact_centroid` · `normal_force` · `force_vector` · `torque_vector` · `slip_event` · `slip_velocity` · `temperature`
 
-Full dimension spec → [docs/tlabel-format.md](docs/tlabel-format.md)
+**Extension fields (4):** `manipulation_phase` · `contact_region` · `texture_class` · `object_deformation`
+
+**Deprecated in V3 (3):** `force_magnitude` · `confidence` · `compliance_level` — still parseable so older data loads, but no longer part of the core contract. `force_magnitude` was the *resultant* magnitude, not the normal force |F·n|; `confidence` and `compliance_level` have no V3 equivalent.
+
+Full field spec → [docs/tlabel-format.md](docs/tlabel-format.md)
 
 ## Supported Sensors
 
-**Dataset Adapters** (offline): GelSight/DIGIT (L3) · Daimon DM-TacClaw (L3) · PaXini PXCap (L2) · UniVTAC (L3, legacy `*_gsmini` and new `*_tactile` HDF5 layouts) · TacQuad/AnyTouch (L1) · VTouch (L2) · ToucHD-Force/AnyTouch 2 (L3) · YCB-Slide (L2) · SynTouch BioTac (L2) · Tashan TS-F-A (L3) · XELA uSkin/UniTac-NV (L1)
+**Dataset Adapters** (offline): GelSight/DIGIT · Daimon DM-TacClaw · PaXini PXCap · UniVTAC (legacy `*_gsmini` and new `*_tactile` HDF5 layouts) · TacQuad/AnyTouch · VTouch · ToucHD-Force/AnyTouch 2 · YCB-Slide · SynTouch BioTac · Tashan TS-F-A · XELA uSkin/UniTac-NV
 
-**Real-time Adapters** (hardware): PaXini GEN3 (L2) · Daimon DM-Tac (L2)
+**Real-time Adapters** (hardware): PaXini GEN3 · Daimon DM-Tac
+
+Run `tlabel info <adapter>` to see which core fields a given adapter declares, and `tlabel validate <file>` to see what level a dataset actually reaches.
 
 Adding a new sensor takes ~30 min — fork [contrib/adapter-template/](contrib/adapter-template/)
 
@@ -107,7 +112,7 @@ Adding a new sensor takes ~30 min — fork [contrib/adapter-template/](contrib/a
 ```
 ┌─────────────────────────────────────────────────┐
 │  Layer 1: Schema                                │
-│  14 semantic dimensions + Compliance Level L1-L4│
+│  8 core fields + 3 conformance levels           │
 ├─────────────────────────────────────────────────┤
 │  Layer 2: Adapters                              │
 │  DataAdapterBase │ SensorAdapterBase             │
@@ -147,9 +152,10 @@ Convert TLabel annotations back to LeRobot format for training:
 ```python
 from tlabel.converters import tlabel_to_lerobot
 
-# Convert TLabel annotations to LeRobot parquet format
+# Convert TLabel annotations to LeRobot parquet format.
+# Pass the TLabelData object directly — no need to write a JSON file first.
 tlabel_to_lerobot(
-    "annotated_tlabel.json",
+    data,
     "path/to/lerobot_episode/",
     tactile_field="observation.tactile",
 )
@@ -171,7 +177,7 @@ lerobot_data.review()
 lerobot_data.export("tlabel_annotations.json")
 
 # 4. Convert back to LeRobot format (with annotations)
-tlabel_to_lerobot("tlabel_annotations.json", "my_robot_episode/")
+tlabel_to_lerobot(lerobot_data, "my_robot_episode/")
 ```
 
 ### Requirements

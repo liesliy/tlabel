@@ -45,7 +45,7 @@ def lerobot_to_tlabel(
     if not info_path.exists():
         raise FileNotFoundError(f"LeRobot meta file not found: {info_path}")
     
-    with open(info_path, "r") as f:
+    with open(info_path, "r", encoding="utf-8") as f:
         meta = json.load(f)
     
     # 2. 读取 Parquet 文件
@@ -138,7 +138,7 @@ def lerobot_to_tlabel(
 
 
 def tlabel_to_lerobot(
-    tlabel_path: Union[str, Path],
+    tlabel_path: Union[str, Path, TLabelData],
     lerobot_path: Union[str, Path],
     tactile_field: str = "observation.tactile",
     action_field: str = "action",
@@ -149,7 +149,9 @@ def tlabel_to_lerobot(
     """将 TLabel 标注写回 LeRobot Parquet 文件（Schema V2 格式）
 
     参数:
-        tlabel_path: TLabel JSON 文件路径
+        tlabel_path: TLabel JSON 文件路径，**或直接传 ``TLabelData`` 实例**。
+            传实例时直接读内存里的 ``frame.schema_v2``，省掉「落盘再读回」
+            这一步；两条路走同一个 ``encode_schema_v2``，产物一致。
         lerobot_path: LeRobot 数据集目录路径
         tactile_field: 触觉字段名
         action_field: 动作字段名（保留）
@@ -158,16 +160,29 @@ def tlabel_to_lerobot(
                      如果未提供且提供了 adapter，将调用 adapter.detect_image_shape()。
         adapter: 可选，传感器/数据集适配器实例，用于自动检测图像形状。
     """
-    tlabel_path = Path(tlabel_path)
     lerobot_path = Path(lerobot_path)
 
-    # 1. 读取 TLabel JSON
-    with open(tlabel_path, "r") as f:
-        tlabel_data = json.load(f)
+    # 1. 取每帧的 schema_v2 和字段顺序
+    if isinstance(tlabel_path, TLabelData):
+        frames = list(tlabel_path.frames)
+        if not frames:
+            raise ValueError("TLabelData has no frames")
+        sv2_per_frame = [f.schema_v2 for f in frames]
+        feature_names = list(SCHEMA_V2_FIELD_NAMES)
+    else:
+        tlabel_path = Path(tlabel_path)
+        with open(tlabel_path, "r", encoding="utf-8") as f:
+            tlabel_data = json.load(f)
 
-    frames = tlabel_data.get("frames", [])
-    if not frames:
-        raise ValueError("TLabel JSON has no frames")
+        frames = tlabel_data.get("frames", [])
+        if not frames:
+            raise ValueError("TLabel JSON has no frames")
+        sv2_per_frame = [fr.get("schema_v2", {}) or {} for fr in frames]
+        feature_names = tlabel_data.get("feature_names_v2", [])
+        if not feature_names:
+            # 从第一帧的 schema_v2 推断
+            sv2 = sv2_per_frame[0]
+            feature_names = list(sv2.keys()) if sv2 else []
 
     # 2. 读取现有 Parquet
     # 同 lerobot_to_tlabel：v2.1 是嵌套 chunk 目录，旧格式是平铺，用 rglob 兼容两者。
@@ -196,20 +211,12 @@ def tlabel_to_lerobot(
             f"TLabel has {len(frames)} frames"
         )
 
-    # 4. 从 Schema V2 构建触觉特征矩阵
-    feature_names = tlabel_data.get("feature_names_v2", [])
-    if not feature_names:
-        # 从第一帧的 schema_v2 推断
-        sv2 = frames[0].get("schema_v2", {})
-        feature_names = list(sv2.keys()) if sv2 else []
-
-    # 构建触觉特征矩阵
+    # 4. 构建触觉特征矩阵
     # 编码规则统一由 converters/_encoding.py 提供：向量取 L2 范数、
     # 枚举映射类别索引、bool → 1.0/0.0，禁止对非标量字段静默置 0.0。
-    tactile_matrix = []
-    for frame in frames:
-        sv2 = frame.get("schema_v2", {}) or {}
-        tactile_matrix.append(encode_schema_v2(sv2, feature_names))
+    tactile_matrix = [
+        encode_schema_v2(sv2, feature_names) for sv2 in sv2_per_frame
+    ]
 
     tactile_array = np.array(tactile_matrix, dtype=np.float32)
 
@@ -231,7 +238,7 @@ def tlabel_to_lerobot(
     # 7. 更新 meta/info.json
     info_path = lerobot_path / "meta" / "info.json"
     if info_path.exists():
-        with open(info_path, "r") as f:
+        with open(info_path, "r", encoding="utf-8") as f:
             meta = json.load(f)
     else:
         meta = {"features": {}}
@@ -259,7 +266,7 @@ def tlabel_to_lerobot(
             "shape": list(image_shape),
         }
 
-    with open(info_path, "w") as f:
+    with open(info_path, "w", encoding="utf-8") as f:
         json.dump(meta, f, indent=2)
 
     print(
@@ -302,7 +309,7 @@ def detect_image_shape_for_lerobot(
     # 2. 从 meta/info.json 获取
     info_path = path / "meta" / "info.json"
     if info_path.exists():
-        with open(info_path, "r") as f:
+        with open(info_path, "r", encoding="utf-8") as f:
             meta = json.load(f)
 
         features = meta.get("features", {})

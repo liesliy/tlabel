@@ -3,9 +3,9 @@ TLabel 导出模块
 
 提供两种使用方式：
 
-1. 简单导出（向后兼容）:
+1. 简单导出:
     from tlabel.export import export_data
-    export_data(data, "output.json")
+    export_data(data, "output.json")   # 写 V3 规范结构
 
 2. 插件注册表（推荐）:
     from tlabel.export import get_registry

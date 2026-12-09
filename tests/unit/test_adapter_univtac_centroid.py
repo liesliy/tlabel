@@ -28,15 +28,23 @@ def adapter():
 
 class TestContactCentroid:
     def test_both_components_present(self, adapter):
-        """x 和 y 都有值时，两分量都应进入 contact_centroid。"""
+        """x 和 y 都有值时，两分量都应保留（但不在 V3 的 mm 字段里）。
+
+        V3 的 contact_centroid 单位是 mm（TL-5.2-2）。``_compute_centroid``
+        返回的是**像素坐标**，像素到毫米要深度相机内参和深度值，本适配器
+        没取。所以核心字段留 None（capability 已声明 False），像素坐标由
+        ``out_extras`` 带走，键名标明单位。
+        """
+        extras = {}
         schema = adapter.extract_schema({
             "contact": 1.0,
             "centroid_x": 159.83,
             "centroid_y": 120.25,
             "force_magnitude": 0.0,
-        })
+        }, out_extras=extras)
         assert schema.contact is True
-        assert schema.contact_centroid == [159.83, 120.25]
+        assert schema.contact_centroid is None
+        assert extras["contact_centroid_pixel_2d"] == [159.83, 120.25]
 
     def test_missing_y_gives_none_not_zero(self, adapter):
         """只有 centroid_x、没有 centroid_y 时，不应猜 y=0.0。"""
@@ -74,14 +82,16 @@ class TestContactCentroid:
         assert schema.contact_centroid is None
 
     def test_y_survives_sensor_specific_path(self, adapter):
-        """走 sensor_specific 携带 centroid_y 的路径也应正确。"""
+        """走 sensor_specific 携带 centroid_y 的路径也应正确（像素坐标）。"""
+        extras = {}
         schema = adapter.extract_schema({
             "contact": 1.0,
             "centroid_x": 100.0,
             "sensor_specific": {"centroid_y": 80.0},
             "force_magnitude": 0.0,
-        })
-        assert schema.contact_centroid == [100.0, 80.0]
+        }, out_extras=extras)
+        assert schema.contact_centroid is None
+        assert extras["contact_centroid_pixel_2d"] == [100.0, 80.0]
 
 
 class TestComputeCentroid:

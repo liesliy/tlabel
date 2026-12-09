@@ -173,11 +173,23 @@ class PaxiniGen3Adapter(SensorAdapterBase):
         且 ``prev_state`` 的滑移检测语义会错位。
         """
         contact = float(tlabel_v2["contact"]) > 0.5
-        centroid_x = tlabel_v2.get("centroid_x", 0.5)
 
+        # v3.0：三处「有值但是假的」改成 null，真实数值留在 sensor_specific。
+        #
+        # contact_centroid：SDK 给的 centroid 是 (row, col) 像素索引，代码把它
+        #   归一化成 0-1 的一维 x，y 硬填 0.0。V3 的 contact_centroid 单位是 mm
+        #   （附录 A），而 taxel 物理间距只有一句「假设指尖 1.75mm」的注释，
+        #   没有传感器实测数据。用假设间距换算出 mm 坐标，等于把猜测写成测量。
+        #
+        # object_deformation：原实现填 `deformation_magnitude`，而它和
+        #   `force_magnitude` 在 22 维里是同一个量（压力均值），不是形变。
+        #
+        # manipulation_phase：`_infer_phase` 返回 stable_contact / slip / retract /
+        #   manipulation，V2 合法枚举是 pre_contact/approach/grasp/lift/hold/place。
+        #   硬映射是语义猜测。
         return TLabelSchemaV2(
             contact=contact,
-            contact_centroid=[float(centroid_x), 0.0] if contact else None,
+            contact_centroid=None,
             contact_region=None,
             force_magnitude=float(tlabel_v2["force_magnitude"]),
             force_vector=None,  # L2: 无法测3D力
@@ -186,7 +198,7 @@ class PaxiniGen3Adapter(SensorAdapterBase):
             slip_velocity=None,
             manipulation_phase=None,
             texture_class=None,
-            object_deformation=float(tlabel_v2["deformation_magnitude"]),
+            object_deformation=None,
             temperature=None,
             confidence=self._compute_confidence(tlabel_v2),
             compliance_level=self.default_compliance_level,
@@ -199,24 +211,127 @@ class PaxiniGen3Adapter(SensorAdapterBase):
 
         判定口径：以 load() 实际产出的帧内容为准，不按 extract_schema 的
         理论能力。compliance_level 是帧级元字段，不属于能力键（S-7.4-2）。
-        帕西尼 Gen3 压力阵列（实时 + 兼容 load）。压力阵列无法测 3D 力方向；
-        object_deformation 实为压力均值代理量。
+        帕西尼 Gen3 压力阵列（实时 + 兼容 load）。压力阵列无法测 3D 力方向。
+
+        v3.0 修正：`contact_centroid` / `object_deformation` / `manipulation_phase`
+        从 True 改为 False。原先声明 True 但产出的分别是「一维位置拼成二维 mm
+        坐标」「压力均值冒充形变」「枚举对不上的自造标签」——声明与产出矛盾，
+        校验器会报 NULL_WITHOUT_STATUS，下游会拿到看似合规的假数据。
+
+        `force_magnitude` 保持 True：`total_force_n` 是 SDK 标定的牛顿值，
+        压力阵列只能测法向，语义上就是 normal_force（负值已截断到 0）。
         """
         return {
             "contact": True,
-            "contact_centroid": True,
+            "contact_centroid": False,
             "contact_region": False,
             "force_magnitude": True,  # 由 total_force_n 映射（SDK 标定值）
             "force_vector": False,
             "torque_vector": False,
             "slip_event": True,  # 真实滑移检测（质心偏移 + 力变化率）
             "slip_velocity": False,
+            # v3.0：True。V2 闭集里没有 _infer_phase 产出的 stable_contact /
+            # slip / retract，所以这些值塞不进 schema_v2（会触发闭集校验），
+            # 只能落在帧级属性上。V3 改成开放词表后它们本来就合法，
+            # 桥接层会从帧级回退读取。声明 False 等于把真实产出的数据说成没有。
             "manipulation_phase": True,
             "texture_class": False,
-            "object_deformation": True,  # pressure proxy, not physical deformation
+            "object_deformation": False,
             "temperature": False,
             "confidence": True,
         }
+
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: 帕西尼 Gen3 是压力阵列：只有法向合力，没有 3D 力方向。所以
+    #: force_vector 恒 None（能力也是 False），只需要声明三个字段。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact 由 SDK 的 in_contact 标志或压力掩码非空判定
+        # （`_extract_features` 里 `in_contact or contact_mask.any()`）。
+        # 两个条件是「或」，任一成立就算接触——复现时必须知道这一点，
+        # 否则只按压力掩码复现会漏掉 SDK 自己判定的接触帧。
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["sdk_in_contact", "pressure_map"],
+            "method_id": "paxini_contact_sdk_or_pressure_mask",
+            "method_params": {"combine": "or"},
+        },
+        # total_force_n 是 SDK 标定的牛顿值（TL-9.3-3：厂商标定曲线属于
+        # 测量通道，不使读数变成派生量）。压力阵列只测法向，所以这个值
+        # 在语义上就是 normal_force。
+        #
+        # 注意代码里做了 `max(0.0, ...)` 截断——无接触帧 SDK 会给小负值，
+        # 而法向力为负没有物理意义（TL-5.3-1）。原始值留在
+        # sensor_specific.total_force_n，溯源时能看出截掉了多少。
+        "normal_force": {
+            "type": "direct_measurement",
+            "sensor_or_channel_id": "paxini_gen3/total_force_n",
+            "measurement_axis": "sensor_normal_axis",
+        },
+        # 滑移用两条判据取「或」：质心横向偏移超阈值，或相邻帧力变化率超阈值
+        # （`_extract_features` 里 centroid_shift / force_rate 两段）。
+        # TL-5.6-1 强制它不能是 direct_measurement——滑移不是可直接观测的
+        # 物理量，任何判定都是推断。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["pressure_map_centroid", "normal_force"],
+            "method_id": "paxini_slip_centroid_shift_or_force_rate",
+            "method_params": {"combine": "or"},
+        },
+    }
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """三个核心字段的来源。没有坐标系——本适配器不产出任何向量字段。"""
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    #
+    # 全部来自 SDK 直接给出的原始量。`*_normalized` / `*_proxy` / `*_inferred`
+    # 三个带后缀的键是「知道有这回事但给不出标准字段」的量：它们的单位是 1
+    # （无量纲），definition 里写清「归一化到哪」「代理的是什么」，下游才知道
+    # 这个数不能当物理量用。
+    SENSOR_SPECIFIC_META = {
+        "seq": {"unit": "1", "definition": "SDK 帧序号，单调递增",
+                "method_id": "paxini_gen3_sdk_frame_seq"},
+        "pressure_map_shape": {"unit": "1",
+                "definition": "压力阵列的 [行, 列] 维度",
+                "method_id": "paxini_gen3_sdk_pressure_map_shape"},
+        "max_pressure_kpa": {"unit": "kPa",
+                "definition": "本帧压力阵列的最大值，SDK 原始输出单位即 kPa（未做换算）",
+                "method_id": "paxini_gen3_pressure_map_max"},
+        "mean_pressure_kpa": {"unit": "kPa",
+                "definition": "本帧压力阵列的算术平均（含无接触 taxel），SDK 原始输出单位即 kPa",
+                "method_id": "paxini_gen3_pressure_map_mean"},
+        "total_force_n": {"unit": "N",
+                "definition": "SDK 标定的整面法向合力（截断前原值，可能为小负值）",
+                "method_id": "paxini_gen3_sdk_total_force"},
+        "contact_area_mm2": {"unit": "mm2",
+                "definition": "超过接触阈值的 taxel 面积之和（平方毫米）",
+                "method_id": "paxini_gen3_contact_taxel_area_sum"},
+        "centroid_raw": {"unit": "1",
+                "definition": "压力加权质心在阵列上的 [行, 列] 索引（taxel 单位，非 mm）",
+                "method_id": "paxini_gen3_pressure_weighted_centroid_index"},
+        "in_contact_sdk": {"unit": "1",
+                "definition": "SDK 自己给出的接触判定（布尔，1=接触）",
+                "method_id": "paxini_gen3_sdk_in_contact"},
+        "centroid_normalized": {"unit": "1",
+                "definition": "质心在阵列行方向上的归一化位置 [0,1]；只有一维，"
+                              "y 方向未测，不是二维坐标",
+                "method_id": "paxini_gen3_centroid_row_normalized"},
+        "deformation_proxy": {"unit": "1",
+                "definition": "压力均值（与 force_magnitude 同源），仅作形变程度的"
+                              "无量纲代理，不是毫米位移",
+                "method_id": "paxini_gen3_pressure_mean_as_deformation_proxy"},
+        "phase_inferred": {"unit": "1",
+                "definition": "由接触/滑移状态推得的阶段标签（stable_contact/slip/retract）",
+                "method_id": "paxini_gen3_infer_phase"},
+        "source": {"unit": "1",
+                "definition": "数据来源标记（realtime / load），用于区分采集路径",
+                "method_id": "paxini_gen3_source_tag"},
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        return self.SENSOR_SPECIFIC_META
 
     def get_sensor_info(self, file_path=None) -> Dict[str, Any]:
         info = {
@@ -387,6 +502,10 @@ class PaxiniGen3Adapter(SensorAdapterBase):
                 "contact_area_mm2": float(contact_area_mm2),
                 "centroid_raw": list(centroid) if centroid is not None else None,
                 "in_contact_sdk": bool(in_contact),
+                # v3.0：曾冒充标准字段的三项，退到传感器特有区
+                "centroid_normalized": round(float(tlabel_v2.get("centroid_x", 0.5)), 4),
+                "deformation_proxy": round(float(tlabel_v2.get("deformation_magnitude", 0.0)), 4),
+                "phase_inferred": phase,
                 "source": "paxini_gen3_realtime",
             }
 
@@ -482,6 +601,9 @@ class PaxiniGen3Adapter(SensorAdapterBase):
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
             sensor_id=f"paxini_gen3_idx{sensor_index}",
+            # v3.0：来源声明随数据走，桥接层自动读取
+            field_provenance=self.get_field_provenance(),
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )
 
     # ─── 流式采集（供load()内部使用）─────────────────────────────
@@ -550,6 +672,10 @@ class PaxiniGen3Adapter(SensorAdapterBase):
                 "contact_area_mm2": float(contact_area_mm2),
                 "centroid_raw": list(centroid) if centroid is not None else None,
                 "in_contact_sdk": bool(in_contact),
+                # v3.0：曾冒充标准字段的三项，退到传感器特有区
+                "centroid_normalized": round(float(tlabel_v2.get("centroid_x", 0.5)), 4),
+                "deformation_proxy": round(float(tlabel_v2.get("deformation_magnitude", 0.0)), 4),
+                "phase_inferred": phase,
                 "source": "paxini_gen3_load",
             }
 
@@ -595,7 +721,10 @@ class PaxiniGen3Adapter(SensorAdapterBase):
         # 本来就是标定牛顿值，没有理由再除以 50 归一化——那会让 5N 变成 0.1，
         # 和其他 adapter（gelsight ‖F‖、touchd √(fx²+fy²+fz²)、xela norm(total)、
         # sharpadex 均为牛顿值）差 50 倍，跨传感器聚合直接失去意义。
-        force_mag = float(total_force_n)
+        # v3.0：SDK 的 total_force_n 在无接触帧会出现小负值。法向力为负没有
+        # 物理意义（压力阵列测的是压缩），V3 的 TL-5.3-1 会直接拒。截断到 0，
+        # 原始值仍留在 sensor_specific.total_force_n，溯源时能看出截掉了多少。
+        force_mag = max(0.0, float(total_force_n))
         force_peak = min(float(pressure_map_norm.max()), 1.0)
 
         # 接触面积: SDK 提供 mm², 归一化为激活比例

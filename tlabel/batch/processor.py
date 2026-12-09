@@ -133,7 +133,9 @@ class BatchProcessor:
 
         Args:
             output_dir: 输出目录
-            format: 导出格式 ("json" / "csv" / "hdf5" / "auto")
+            format: ``"v3"`` / ``"json"`` / ``"auto"``，三者等价，都写 V3
+                规范结构 JSON。V2 的 csv / hdf5 出口已移除，见
+                ``tlabel.export.writer`` 的模块说明。
 
         Returns:
             self
@@ -146,17 +148,9 @@ class BatchProcessor:
             file_out = out_path / key
             file_out.parent.mkdir(parents=True, exist_ok=True)
 
-            # 确定输出后缀
-            if format == "auto":
-                suffix = ".json"
-            elif format == "csv":
-                suffix = ".csv"
-            elif format in ("hdf5", "h5"):
-                suffix = ".h5"
-            else:
-                suffix = ".json"
-
-            output_file = file_out.with_suffix(suffix)
+            # 只剩一个出口，后缀不再随 format 变——按 format 分后缀会让
+            # "csv 里其实是 JSON" 这种事重新出现。
+            output_file = file_out.with_suffix(".json")
             try:
                 data.export(str(output_file), format=format)
             except Exception as e:

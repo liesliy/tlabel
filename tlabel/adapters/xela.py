@@ -205,7 +205,12 @@ class XelaUskinAdapter(DataAdapterBase):
         """
         return {
             "contact": True,             # taxel 力偏差阈值判定
-            "contact_centroid": True,    # taxel 力加权质心（归一化）
+            # V3 的 contact_centroid 单位是 mm（TL-5.2-2）。本数据集没给
+            # taxel 物理间距，也没文档化贴片物理朝向，归一化网格坐标转不了
+            # mm。声明 True 却只产归一化值，等于让下游把 [0,1]² 当毫米用——
+            # 误差取决于贴片实际尺寸，而且从数据本身完全看不出来。
+            # 归一化坐标保留在 sensor_specific.contact_centroid_normalized_2d。
+            "contact_centroid": False,
             "contact_region": False,     # 平面贴片无 palmar/digital 等区域概念
             "force_magnitude": True,     # 需 force_scale 标定（默认 None）
             "force_vector": True,        # 需 force_scale 标定（默认 None）
@@ -267,7 +272,9 @@ class XelaUskinAdapter(DataAdapterBase):
 
     # ─── Schema 提取 ─────────────────────────────────────────────────────
 
-    def extract_schema(self, raw_frame_data: Dict[str, Any]) -> TLabelSchemaV2:
+    def extract_schema(self, raw_frame_data: Dict[str, Any],
+                       sensor_specific: Optional[Dict[str, Any]] = None
+                       ) -> TLabelSchemaV2:
         """将单帧 uSkin 原始数据转换为 TLabel Schema V2
 
         参数:
@@ -311,7 +318,11 @@ class XelaUskinAdapter(DataAdapterBase):
 
         schema = TLabelSchemaV2(
             contact=is_contact,
-            slip_event=False,
+            # v3.0：None 而不是 False。False 在三态里表示「确定没有滑移」，
+            # 但 XELA 没有经过验证的滑移判据（能力声明自己也是 False）——
+            # 它根本没测，不是测出来没有。填 False 等于替下游下了一个
+            # 数据不支持的结论。
+            slip_event=None,
             confidence=confidence,
             compliance_level=self.default_compliance_level,
         )
@@ -320,22 +331,149 @@ class XelaUskinAdapter(DataAdapterBase):
             # 已标定：填充 SI 力字段并升级 compliance level
             total = flat.sum(axis=0) * float(force_scale)
             schema.force_vector = [round(float(v), 4) for v in total]
-            schema.force_magnitude = round(float(np.linalg.norm(total)), 4)
+            # v3.0：TL-5.3-2 禁止用 ‖F‖ = √(Fx²+Fy²+Fz²) 当法向力。
+            # 本模块 docstring 已写明「Z 为法向轴」，所以法向分量就是 Fz，
+            # 取绝对值（法向力定义是非负大小）。
+            schema.force_magnitude = round(float(abs(total[2])), 4)
             schema.compliance_level = "L3"
 
         if not is_contact:
             return schema
 
-        # contact_centroid: taxel 力加权质心（归一化 [0,1]²，建模约定见模块 docstring）
+        # contact_centroid: 核心字段留 null。
+        #
+        # 算出来的是 taxel 力加权质心，但坐标是归一化 [0,1]²——V3 要求 mm
+        # （TL-5.2-2）。数据集没给 taxel 物理间距，也没文档化贴片物理朝向，
+        # 转不了 mm。capability 已声明 False，`_infer_status` 会给出
+        # `unsupported`，下游明确知道「这个适配器不产这个字段」。
+        #
+        # 归一化坐标不是垃圾数据，只是不合 V3 单位——交给 sensor_specific，
+        # 键名和单位都写清楚，谁要谁自己换算。
         positions = _taxel_positions(force.shape)
         weights = mags
         w_sum = float(weights.sum())
-        if w_sum > 0.0:
-            cx = float(np.dot(weights, positions[:, 0]) / w_sum)
-            cy = float(np.dot(weights, positions[:, 1]) / w_sum)
-            schema.contact_centroid = [round(cx, 4), round(cy, 4)]
+        if w_sum > 0.0 and sensor_specific is not None:
+            sensor_specific["contact_centroid_normalized_2d"] = [
+                round(float(np.dot(weights, positions[:, 0]) / w_sum), 4),
+                round(float(np.dot(weights, positions[:, 1]) / w_sum), 4),
+            ]
+            sensor_specific["contact_centroid_normalized_2d_unit"] = (
+                "1 (normalized taxel grid, x=col y=row)")
 
         return schema
+
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: uSkin 是霍尔效应分布式传感器：24 个 taxel，每个测 3 轴力。适配器对
+    #: taxel 阵列做求和/加权，所以力字段全部是**派生量**，不是直接测量。
+    #:
+    #: 注意 `contact_centroid` 虽然声明了来源，但在 V3 下过不了 Core——
+    #: 它产出的是归一化网格坐标 [0,1]²，而 TL-5.2-2 要求 mm。没有物理尺寸
+    #: 就转不成 mm，按 TL-5.2-7 该置 null。本适配器暂时保留归一化值（V2
+    #: 语义），所以桥接后会被 `FRAME_NOT_DECLARED` 拦下——**这是正确行为**，
+    #: 不是 bug。修它要改产出语义，另开一批。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["sensor_matrices_force"],
+            "method_id": "xela_contact_deviation_threshold",
+            "method_params": {"statistic": "max_taxel_magnitude"},
+        },
+        "contact_centroid": {
+            "type": "derived_measurement",
+            "input_refs": ["sensor_matrices_force"],
+            "method_id": "xela_force_weighted_centroid",
+            # TL-5.2-5 / TL-5.2-6：pressure_weighted 必须说明权重来源
+            "centroid_method": "pressure_weighted",
+            "weighting_quantity": "taxel_force_magnitude",
+        },
+        "force_vector": {
+            "type": "derived_measurement",
+            "input_refs": ["sensor_matrices_force", "force_scale"],
+            "method_id": "xela_taxel_sum_times_scale",
+            "method_params": {"combine": "sum_over_taxels", "scale": "user_supplied"},
+        },
+        "normal_force": {
+            "type": "derived_measurement",
+            "input_refs": ["force_vector"],
+            "method_id": "normal_component_of_force_vector",
+            "method_params": {"axis": "z", "abs": True},
+            "normal_reference": "sensor_surface_nominal",
+        },
+    }
+
+    #: 坐标系声明（V3 TL-8.1-2）。模块 docstring 写明「力向量在传感器坐标系，
+    #: Z 为法向轴」，所以 z 轴就是名义法向。
+    #:
+    #: 只声明 3D 坐标系给 force_vector 用。**故意不声明 2D 坐标系**：
+    #: contact_centroid 是归一化网格坐标，声明一个「2D 坐标系」会让它看起来
+    #: 合规，实际单位是错的。宁可报 FRAME_NOT_DECLARED 让问题暴露。
+    FRAMES_OF_REFERENCE: List[Dict[str, Any]] = [
+        {
+            "frame_id": "xela_uskin_sensor",
+            "dimension": 3,
+            "frame_type": "sensor_local",
+            "handedness": "right",
+            "axes": {
+                "x": "tangential_in_plane_1",
+                "y": "tangential_in_plane_2",
+                "z": "nominal_surface_normal",
+            },
+            "reference_object": "XELA uSkin uSPa 46 patch surface",
+        },
+    ]
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """四个字段的来源。`contact_centroid` 的坐标系缺口见类注释。"""
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    # 这些键的值是裸数组/数字，Extended 要求每个条目回答「值、单位、含义、
+    # 怎么算的、哪个命名空间」，元数据集中写在这里，由桥接层统一包装。
+    SENSOR_SPECIFIC_META: Dict[str, Dict[str, Any]] = {
+        "taxel_force": {
+            "unit": "N",
+            "definition": "逐 taxel 的三轴力，来自 uSkin 霍尔阵列；已按 force_scale 换算到牛顿",
+            "method_id": "xela_taxel_force_raw_scaled",
+        },
+        "taxel_displacement": {
+            "unit": "mm",
+            "definition": "逐 taxel 的三轴位移（数据集 sensor_matrices_displacement 原值）",
+            "method_id": "xela_taxel_displacement_passthrough",
+        },
+        "ft_ground_truth": {
+            "unit": "1",
+            "definition": "六维力/力矩真值 [Fx,Fy,Fz,Mx,My,Mz]，力为 N、力矩为 N.m，混合量纲故标 1；这是数据集提供的参考真值，不是本适配器测量的",
+            "method_id": "xela_ft_ground_truth_passthrough",
+        },
+        "end_effector_pose": {
+            "unit": "1",
+            "definition": "末端执行器位姿，位置 mm + 姿态混合量纲故标 1；原样保留数据集值",
+            "method_id": "xela_end_effector_pose_passthrough",
+        },
+        "seq": {
+            "unit": "1",
+            "definition": "数据集帧序号（原值，不保证从 0 连续）",
+            "method_id": "xela_seq_passthrough",
+        },
+        "contact_centroid_normalized_2d": {
+            "unit": "1",
+            "definition": "接触质心按 taxel 阵列宽高归一化的二维坐标 [0,1]²，不是 mm；V3 的 contact_centroid 要求 mm，故放这里而不进核心字段",
+            "method_id": "xela_taxel_force_weighted_centroid_normalized",
+        },
+        "contact_centroid_normalized_2d_unit": {
+            "unit": "1",
+            "definition": "上一键的坐标口径说明（说明性字符串，不是测量值）",
+            "method_id": "xela_unit_annotation",
+        },
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        """`sensor_specific` 七键的元数据。"""
+        return self.SENSOR_SPECIFIC_META
+
+    def get_frames_of_reference(self) -> List[Dict[str, Any]]:
+        return self.FRAMES_OF_REFERENCE
 
     # ─── 加载数据文件 ────────────────────────────────────────────────────
 
@@ -579,8 +717,6 @@ class XelaUskinAdapter(DataAdapterBase):
                 "force_scale": force_scale,
                 "confidence": 0.85,
             }
-            schema = self.extract_schema(raw_frame)
-
             # 传感器特有数据（保留原始读数，单位见 sensor_info.units_note）
             sensor_specific: Dict[str, Any] = {
                 "taxel_force": [
@@ -588,6 +724,10 @@ class XelaUskinAdapter(DataAdapterBase):
                     for taxel in forces[i].reshape(-1, 3)
                 ],
             }
+
+            # 先建 sensor_specific 再交给 extract_schema：归一化质心不是 V3
+            # 合规值（单位不对），但仍是适配器算出来的有用数据，放这里而不是丢掉。
+            schema = self.extract_schema(raw_frame, sensor_specific=sensor_specific)
             if raw["seqs"][i] is not None:
                 sensor_specific["seq"] = raw["seqs"][i]
             if raw["displacements"][i] is not None:
@@ -653,4 +793,8 @@ class XelaUskinAdapter(DataAdapterBase):
             capabilities=self.get_capabilities(),
             sensor_id="xela_uskin_0",
             calibration_params=calibration_params,
+            # v3.0：来源与坐标系随数据走
+            field_provenance=self.get_field_provenance(),
+            sensor_specific_meta=self.get_sensor_specific_meta(),
+            frames_of_reference=self.get_frames_of_reference(),
         )

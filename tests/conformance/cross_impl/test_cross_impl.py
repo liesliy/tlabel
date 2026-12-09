@@ -34,7 +34,7 @@ from tlabel.v3 import validate
 #: `tests/` 挪进 `tests/conformance/cross_impl/` 就变过一次），写死的结果
 #: 是「文件明明存在却报 FileNotFoundError」，比路径本身更费时间。
 def _find_vectors() -> pathlib.Path:
-    rel = pathlib.Path("tlabel-v3-spec") / "conformance" / "cases.yaml"
+    rel = pathlib.Path("tests") / "conformance" / "cases.yaml"
     for base in pathlib.Path(__file__).resolve().parents:
         candidate = base / rel
         if candidate.is_file():

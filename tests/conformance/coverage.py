@@ -38,7 +38,7 @@ import yaml
 
 HERE = Path(__file__).resolve().parent
 REPO = HERE.parent.parent
-SPEC = REPO.parent / "tlabel-v3-spec" / "tlabel-spec-v3.md"
+SPEC = REPO.parent / "TLabel标准_v3.0_唯一正本.md"
 REGISTRY = HERE / "requirements.yaml"
 
 #: 规范正文里的条款标注，形如 `[TL-5.3-2]`。表格里的引用不带方括号，不算定义。
@@ -64,9 +64,15 @@ def collect_pytest_nodes() -> Set[str]:
 
     用 `--collect-only -q` 而不是自己扫文件名：只有 pytest 真正收集到的节点
     才算数。一个 import 就报错的测试文件在磁盘上存在，但它不验证任何东西。
+
+    范围是整个 `tests/`，不只是 `tests/conformance/`。条款的验证测试不必
+    都住在 conformance 目录里——桥接层（`tlabel/v3/serialize.py`）的测试住在
+    `tests/test_v3_serialize.py`，它们同样在验证 TL-9.2-3 这类条款。只扫
+    conformance 会把这类节点判成「收集不到」，逼着人把测试挪到指定目录去
+    凑覆盖率，那是让统计口径反过来指挥测试布局。
     """
     proc = subprocess.run(
-        [sys.executable, "-m", "pytest", "tests/conformance", "--collect-only", "-q",
+        [sys.executable, "-m", "pytest", "tests", "--collect-only", "-q",
          "--no-header", "-p", "no:cacheprovider"],
         cwd=REPO, capture_output=True, text=True,
     )

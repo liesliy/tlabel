@@ -300,7 +300,7 @@ def test_lerobot_detect():
                 }
             }
         }
-        with open(meta_dir / "info.json", "w") as f:
+        with open(meta_dir / "info.json", "w", encoding="utf-8") as f:
             json.dump(meta, f)
 
         shape = detect_image_shape_for_lerobot(tmpdir)
@@ -353,7 +353,7 @@ def test_tlabel_to_lerobot_image_shape():
 
         # 创建 meta/info.json
         meta = {"features": {"observation.tactile": {"dtype": "float32", "shape": [2]}}}
-        with open(meta_dir / "info.json", "w") as f:
+        with open(meta_dir / "info.json", "w", encoding="utf-8") as f:
             json.dump(meta, f)
 
         # 创建 TLabel JSON
@@ -365,7 +365,7 @@ def test_tlabel_to_lerobot_image_shape():
             ]
         }
         tlabel_path = Path(tmpdir) / "tlabel_annotations.json"
-        with open(tlabel_path, "w") as f:
+        with open(tlabel_path, "w", encoding="utf-8") as f:
             json.dump(tlabel_json, f)
 
         # 测试 7a: 手动指定 image_shape
@@ -374,7 +374,7 @@ def test_tlabel_to_lerobot_image_shape():
             image_shape=(120, 160, 3),
             overwrite=True,
         )
-        with open(meta_dir / "info.json") as f:
+        with open(meta_dir / "info.json", encoding="utf-8") as f:
             meta = json.load(f)
         has_image = "observation.tactile_image" in meta["features"]
         image_shape = meta["features"].get("observation.tactile_image", {}).get("shape")
@@ -390,7 +390,7 @@ def test_tlabel_to_lerobot_image_shape():
             adapter=mock_adapter,
             overwrite=True,
         )
-        with open(meta_dir / "info.json") as f:
+        with open(meta_dir / "info.json", encoding="utf-8") as f:
             meta = json.load(f)
         image_shape = meta["features"].get("observation.tactile_image", {}).get("shape")
         record_test("adapter image_shape",
@@ -406,14 +406,14 @@ def test_tlabel_to_lerobot_image_shape():
         table2 = pa.table(data)
         pq.write_table(table2, data_dir2 / "chunk-0000.parquet")
         meta2 = {"features": {"observation.tactile": {"dtype": "float32", "shape": [2]}}}
-        with open(meta_dir2 / "info.json", "w") as f:
+        with open(meta_dir2 / "info.json", "w", encoding="utf-8") as f:
             json.dump(meta2, f)
 
         tlabel_to_lerobot(
             tlabel_path, lerobot_dir2,
             overwrite=True,
         )
-        with open(meta_dir2 / "info.json") as f:
+        with open(meta_dir2 / "info.json", encoding="utf-8") as f:
             meta2 = json.load(f)
         has_image = "observation.tactile_image" in meta2["features"]
         record_test("no image_shape no adapter",

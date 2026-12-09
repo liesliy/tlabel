@@ -9,59 +9,48 @@ from typing import Optional, List
 
 from tlabel.core.types import TLabelData, TLabelFrame
 from tlabel.core.schema import TLabelSchemaV2
-from tlabel.core.capabilities import CAPABILITY_KEYS, filter_capabilities
+from tlabel.core.capabilities import (
+    CAPABILITY_KEYS,
+    filter_capabilities,
+    infer_capabilities_from_frames,
+)
 
 # 内置Demo数据目录
 _DEMO_DIR = Path(__file__).parent / "demo_data"
 
 
-def _value_has_signal(value) -> bool:
-    """判断一个维度取值是否携带真实输出（而非占位零值）。"""
-    if isinstance(value, (list, tuple)):
-        return any(
-            v is not None and abs(float(v)) > 0.0 for v in value
-        )
-    try:
-        return abs(float(value)) > 0.0
-    except (TypeError, ValueError):
-        # 枚举等非数值类型：只要能取到就不是缺失
-        return True
+def _demo_frames_of_reference() -> list:
+    """demo 数据的坐标系声明。
 
+    demo 是「标准示范」，必须自带完整坐标系。否则导出后所有向量字段都会被
+    校验器报 FRAME_NOT_DECLARED——等于示范了一份不合规的数据集，而使用者
+    会照着 demo 学。
 
-def _infer_capabilities_from_frames(frames) -> dict:
-    """扫描帧内容反推 capabilities 声明。
-
-    内置 demo 文件携带的是 22 维时代的旧 caps（``has_image`` / ``dimensions``
-    等），与 Schema V2 的 13 个能力键没有逐键对应关系，归一化后会是空集。
-    此时若退化为"只声明 contact"，导出文件的 ``capabilities`` 就会与实际帧
-    内容自相矛盾（S-6.3-3）——例如 gelsight demo 有 106 帧 force_magnitude
-    真实数据，文件头却只写 contact，下游按 caps 解析会漏读整列。
-
-    判定规则：
-
-    - ``None`` 是 tlabel 表达"该帧缺失此维度"的唯一标记，跳过；
-    - bool 键取到 ``False`` 也算有效输出（"这一帧没有接触/没有滑移"是判断，
-      不是缺失）；
-    - 数值与向量只在出现过非零值时声明，避免把全零占位列误报为能力；
-    - ``contact`` 是 schema 必填键，始终出现在结果里。
+    轴名用规范附录里的通用语义（tangential_1/2 + nominal_surface_normal），
+    不假装知道具体传感器的物理朝向：demo 是合成数据，本来就没有真实朝向。
     """
-    inferred: dict = {}
-    for frame in frames:
-        schema = getattr(frame, "schema_v2", None)
-        if schema is None:
-            continue
-        for key in CAPABILITY_KEYS:
-            if inferred.get(key):
-                continue
-            value = getattr(schema, key, None)
-            if value is None:
-                continue
-            if isinstance(value, bool) or _value_has_signal(value):
-                inferred[key] = True
-        if len(inferred) == len(CAPABILITY_KEYS):
-            break
-    inferred.setdefault("contact", False)
-    return inferred
+    return [
+        {
+            "frame_id": "surface_0",
+            "dimension": 2,
+            "frame_type": "sensor_local",
+            "handedness": "right",
+            "axes": {"x": "tangential_1", "y": "tangential_2"},
+            "reference_object": "sensor_sensitive_surface",
+        },
+        {
+            "frame_id": "sensor_0",
+            "dimension": 3,
+            "frame_type": "sensor_local",
+            "handedness": "right",
+            "axes": {
+                "x": "tangential_1",
+                "y": "tangential_2",
+                "z": "nominal_surface_normal",
+            },
+            "reference_object": "sensor_sensitive_surface",
+        },
+    ]
 
 # 可用的Demo传感器列表
 AVAILABLE_SENSORS = [
@@ -221,7 +210,7 @@ def demo(sensor: Optional[str] = None, **kwargs) -> TLabelData:
         # 旧 caps 未被完整表达（含无交集的旧结构），原始内容原样留档
         episode_info.setdefault("legacy_capabilities", raw_caps)
 
-    normalized_caps = _infer_capabilities_from_frames(frames)
+    normalized_caps = infer_capabilities_from_frames(frames)
     for key, value in legacy_caps.items():
         if value:
             normalized_caps[key] = True
@@ -233,6 +222,16 @@ def demo(sensor: Optional[str] = None, **kwargs) -> TLabelData:
         episode_info=episode_info,
         capabilities=normalized_caps,
         schema_version=raw.get("schema_version", "0.4.0"),
+        frames_of_reference=_demo_frames_of_reference(),
+        # v3.0：demo 数据的来源是「内置数据集文件」，不是本机传感器实测。
+        # 不写 provenance 的话，导出成 V3 后每个非 null 核心字段都会报
+        # VALUE_WITHOUT_PROVENANCE（TL-9.2-1），一个「标准示例」自己先不合规。
+        # `externally_supplied` + `source_id` 是五类里唯一说得通的：数据确实
+        # 是从外部文件读进来的，source_id 指明是哪个文件。
+        provenance={
+            "type": "externally_supplied",
+            "source_id": f"tlabel builtin demo dataset: {demo_file.name}",
+        },
     )
 
     # v0.13: 加载 primitive_annotations
@@ -429,15 +428,19 @@ def _build_realtime_sensor_demo(sensor: str) -> TLabelData:
         compliance_level = "L2" if force_mag > 0 else "L1"
 
         # Build TLabelSchemaV2 directly
+        # v3.0：`contact_centroid=[0.5, 0.5]` 和 `object_deformation=force*0.8`
+        # 都是凭空造的常数。demo 是示范数据，写一个恒为 (0.5, 0.5) 的质心
+        # 等于教使用者「质心可以随便填」。两个字段改成 None，能力声明同步
+        # 改 False——没有就是没有，比编一个好。
         schema = TLabelSchemaV2(
             contact=contact,
-            contact_centroid=[0.5, 0.5] if contact else None,
+            contact_centroid=None,
             force_magnitude=round(force_mag, 4) if force_mag > 0 else None,
             force_vector=None,
             slip_event=slip,
             slip_velocity=None,
             manipulation_phase=phase if phase in ("pre_contact", "approach", "grasp", "lift", "hold", "place") else None,
-            object_deformation=round(deformation_mag, 4) if deformation_mag > 0 else None,
+            object_deformation=None,
             confidence=0.8 if contact else 0.95,
             compliance_level=compliance_level,
         )
@@ -475,12 +478,12 @@ def _build_realtime_sensor_demo(sensor: str) -> TLabelData:
 
     # Schema V2 capabilities（13 个合法能力键，compliance_level 属帧级元字段）
     caps = {
-        "contact": True, "contact_centroid": True,
+        "contact": True, "contact_centroid": False,
         "contact_region": False, "force_magnitude": True,
         "force_vector": False, "torque_vector": False,
         "slip_event": True, "slip_velocity": False,
         "manipulation_phase": True, "texture_class": False,
-        "object_deformation": True, "temperature": False,
+        "object_deformation": False, "temperature": False,
         "confidence": True,
     }
 
@@ -490,4 +493,11 @@ def _build_realtime_sensor_demo(sensor: str) -> TLabelData:
         episode_info={"source": f"{sensor}_demo", "description": f"{sensor} 合成Demo数据"},
         capabilities=caps,
         sensor_id=sensor_id,
+        frames_of_reference=_demo_frames_of_reference(),
+        # 这份数据是本地随机生成的，不是从任何真实设备读出来的。
+        # source_id 里写明 synthetic，下游一眼能看出它不能当基准真值用。
+        provenance={
+            "type": "externally_supplied",
+            "source_id": f"synthetic: tlabel demo generator ({sensor})",
+        },
     )

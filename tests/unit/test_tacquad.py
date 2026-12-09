@@ -25,12 +25,14 @@ def create_demo_dataset(root_dir, num_items=2, frames_per_item=5,
     root = Path(root_dir)
 
     # Create subset directories
-    for subset in ['indoor', 'outdoor']:
+    # v3.0：补 fine 子集。旧生成器只造 indoor/outdoor，等于把 fine 这条
+    # 代码路径一直测不到 —— 而 fine 恰恰是漏了 17,524 帧的那块。
+    for subset in ['fine', 'indoor', 'outdoor']:
         data_dir = root / f'data_{subset}'
         csv_path = root / f'contact_{subset}.csv'
 
         csv_rows = []
-        n_items = num_items if subset == 'indoor' else 1
+        n_items = num_items if subset in ('fine', 'indoor') else 1
 
         for item_idx in range(n_items):
             item_name = f'demo_item_{item_idx:03d}'
@@ -100,11 +102,14 @@ def create_demo_dataset(root_dir, num_items=2, frames_per_item=5,
                     force[:, :, 2] = abs(force[:, :, 2]) * (t + 1) * 0.5
                     np.save(str(tac3d_dir / f'{t}.npy'), force)
 
+            # 真实 CSV 是 8 列，第 8 列是自然语言触觉描述（实测确认）
             csv_rows.append([
                 item_name,
                 gelsight_start, gelsight_end,
                 digit_start, digit_end,
                 duragel_start, duragel_end,
+                f"Demo item {item_idx} in {subset}: synthetic smooth surface, "
+                f"moderate hardness, low roughness.",
             ])
 
         # Write CSV
@@ -114,6 +119,7 @@ def create_demo_dataset(root_dir, num_items=2, frames_per_item=5,
                 writer.writerow(row)
 
     print(f"Demo dataset created at: {root}")
+    print(f"  Fine items: {num_items}")
     print(f"  Indoor items: {num_items}")
     print(f"  Outdoor items: 1")
     print(f"  Frames per sensor per item: {frames_per_item}")
@@ -185,6 +191,35 @@ def run_test(demo_root):
     phases = set(f.manipulation_phase for f in data.frames)
     print(f"  Unique phases: {phases}")
     assert len(phases) > 0
+    print("  PASSED")
+
+    print("\n=== Test 5b: fine subset ===")
+    data_fine = adapter.load(
+        str(demo_root),
+        sensor='gelsight',
+        subset='fine',
+    )
+    print(f"  fine frames: {data_fine.num_frames}")
+    assert data_fine.num_frames > 0, "fine 子集必须能读"
+    assert data_fine.frames[0].sensor_specific['subset'] == 'fine'
+    # 第 8 列文本描述必须保留，旧实现整列丢弃
+    td = data_fine.frames[0].sensor_specific.get('text_description')
+    print(f"  text_description: {str(td)[:60]!r}")
+    assert td and 'synthetic' in td, "CSV 第 8 列文本描述必须保留"
+    # 归一化坐标：Schema 字段必须是 None，值在 raw_sensor_values
+    sv = data_fine.frames[0].schema_v2
+    assert sv.contact_centroid is None, "归一化坐标不能进单位是 mm 的字段"
+    norm = sv.raw_sensor_values.get('contact_centroid_normalized')
+    print(f"  raw centroid: {norm}")
+    assert norm and len(norm) == 2
+    assert all(0.0 <= v <= 1.0 for v in norm)
+    print("  PASSED")
+
+    print("\n=== Test 5c: all subset ===")
+    data_all = adapter.load(str(demo_root), sensor='gelsight', subset='all')
+    subsets = {f.sensor_specific['subset'] for f in data_all.frames}
+    print(f"  all subsets present: {subsets}")
+    assert subsets == {'fine', 'indoor', 'outdoor'}, f"all 应含三个子集，实际 {subsets}"
     print("  PASSED")
 
     print("\n=== Test 6: Sensor info ===")

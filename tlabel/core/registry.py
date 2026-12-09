@@ -132,6 +132,10 @@ def auto_detect_format(file_path: str) -> Optional[str]:
                 return None
             with open(file_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+            if "spec_version" in data and "frames" in data:
+                # V3：正本 10.1 结构。`spec_version` 是 V3 的唯一标识——
+                # V2 用 `schema_version`，两者不会同时出现。
+                return "v3"
             if "schema_version" in data and "frames" in data:
                 return "tlabel"
             if "episodes" in data:

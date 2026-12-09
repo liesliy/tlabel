@@ -26,9 +26,16 @@ def generate_panel_html(
     predict_highlights: Optional[Dict] = None,
     auto_label_summary: Optional[Dict] = None,
     tactile_images: Optional[list] = None,  # v0.12: 触觉图像列表（base64）
+    v3_dict: Optional[dict] = None,         # v3.0: 导出用的规范结构
 ) -> str:
     """生成完整面板HTML"""
     data_json = json.dumps(data_dict, ensure_ascii=False, default=str)
+    # v3.0：导出按钮下载的是这份，不是 data_dict。data_dict 是面板渲染用的
+    # V2 结构（帧里带 schema_v2 嵌套），拿它当导出物下游认不了——文件名叫
+    # .json，结构却是旧的。为 None 时前端会明确提示，不静默导出错文件。
+    v3_json = "null" if v3_dict is None else json.dumps(
+        v3_dict, ensure_ascii=False, default=str
+    )
     # v0.5.0: Inject predict highlight data
     episode_json = json.dumps(episode_info or {}, ensure_ascii=False, default=str)
     quality_json = json.dumps(quality_score or {}, ensure_ascii=False, default=str)
@@ -223,17 +230,7 @@ def generate_panel_html(
                    background:linear-gradient(135deg,#e85d75,#d1495b);color:#fff;
                    cursor:pointer;font-size:13px;font-weight:600;
                    box-shadow:0 2px 6px rgba(232,93,117,0.3);" 
-            data-i18n="actions.exportFull">💾 导出 JSON</button>
-    <button id="{tid}-btn-export-csv"
-            style="flex:1;min-width:120px;padding:10px 16px;border-radius:8px;
-                   border:2px solid #e85d75;background:#fff;color:#e85d75;
-                   cursor:pointer;font-size:13px;font-weight:600;" 
-            data-i18n="actions.exportCSV">📊 导出 CSV</button>
-    <button id="{tid}-btn-export-hdf5"
-            style="flex:1;min-width:120px;padding:10px 16px;border-radius:8px;
-                   border:2px solid #495057;background:#fff;color:#495057;
-                   cursor:pointer;font-size:13px;font-weight:600;" 
-            data-i18n="actions.exportHDF5">🔬 导出 HDF5</button>
+            data-i18n="actions.exportFull">💾 导出 V3 JSON</button>
   </div>
   <div id="{tid}-export-status" style="margin-top:8px;font-size:11px;color:#868e96;display:none;"></div>
 </div>
@@ -579,6 +576,7 @@ def generate_panel_html(
 (function() {{
   // ===== Data =====
   const data = {data_json};
+  const V3_DATA = {v3_json};  // v3.0: 导出用的规范结构（面板内部渲染仍用 data）
   const episodeInfo = {episode_json};
   const qualityData = {quality_json};
   const describeData = {describe_json};
@@ -604,7 +602,7 @@ def generate_panel_html(
       'batch.frameRange': '帧范围：',
       'batch.apply': '应用',
       'export.title': '导出数据', 'export.hint': '选择格式并点击对应按钮',
-      'actions.exportFull': '💾 导出 JSON', 'actions.exportCSV': '📊 导出 CSV', 'actions.exportHDF5': '🔬 导出 HDF5',
+      'actions.exportFull': '💾 导出 V3 JSON',
       'export.success': '导出成功',
       'tab.annotate': '📝 标注', 'tab.episode': '🎬 Episode', 'tab.quality': '📊 质量评分', 'tab.stats': '📈 统计', 'tab.export': '🚀 导出',
       'export.ftp1_title': 'FTP-1 / MTTS 格式导出', 'export.ftp1_desc': '导出为触觉基础模型 FTP-1 兼容的 MTTS Zarr 格式',
@@ -679,7 +677,7 @@ def generate_panel_html(
       'batch.frameRange': 'Range:',
       'batch.apply': 'Apply',
       'export.title': 'Export', 'export.hint': 'Choose format',
-      'actions.exportFull': '💾 JSON', 'actions.exportCSV': '📊 CSV', 'actions.exportHDF5': '🔬 HDF5',
+      'actions.exportFull': '💾 V3 JSON',
       'export.success': 'Exported',
       'tab.annotate': '📝 Annotate', 'tab.episode': '🎬 Episode', 'tab.quality': '📊 Quality', 'tab.stats': '📈 Stats', 'tab.export': '🚀 Export',
       'export.ftp1_title': 'FTP-1 / MTTS Format Export', 'export.ftp1_desc': 'Export to FTP-1 compatible MTTS Zarr format',
@@ -1326,81 +1324,22 @@ def generate_panel_html(
 
   // ===== Export =====
   function exportJSON() {{
-    const blob = new Blob([JSON.stringify(data, null, 2)], {{type: 'application/json'}});
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = 'tlabel_export.json';
-    a.click();
-  }}
-  function exportCSV() {{
-    const frames = data.frames || [];
-    // v0.17: Schema V2 14维字段名（向量展开为多列）
-    // v0.17: Schema V2 only — 14维展开
-    const dims = ['contact','centroid_x','centroid_y','contact_region',
-      'force_magnitude','force_x','force_y','force_z',
-      'torque_x','torque_y','torque_z',
-      'slip_event','slip_vx','slip_vy',
-      'manipulation_phase','texture_class',
-      'object_deformation','temperature',
-      'confidence','compliance_level'];
-    let csv = 'frame_idx,timestamp_s,manipulation_phase,confidence,primitive_label,primitive_source,primitive_confidence,' + dims.join(',') + '\\n';
-    const primAnns = data.primitive_annotations || [];
-    for (const f of frames) {{
-      // Schema V2: flatten structured fields
-      const sv = f.schema_v2 || {{}};
-      const tl = {{}};
-      tl.contact = sv.contact || 0;
-        tl.centroid_x = (sv.contact_centroid && sv.contact_centroid[0]) || 0;
-        tl.centroid_y = (sv.contact_centroid && sv.contact_centroid[1]) || 0;
-        tl.contact_region = sv.contact_region || '';
-        tl.force_magnitude = sv.force_magnitude || 0;
-        tl.force_x = (sv.force_vector && sv.force_vector[0]) || 0;
-        tl.force_y = (sv.force_vector && sv.force_vector[1]) || 0;
-        tl.force_z = (sv.force_vector && sv.force_vector[2]) || 0;
-        tl.torque_x = (sv.torque_vector && sv.torque_vector[0]) || 0;
-        tl.torque_y = (sv.torque_vector && sv.torque_vector[1]) || 0;
-        tl.torque_z = (sv.torque_vector && sv.torque_vector[2]) || 0;
-        tl.slip_event = sv.slip_event || 0;
-        tl.slip_vx = (sv.slip_velocity && sv.slip_velocity[0]) || 0;
-        tl.slip_vy = (sv.slip_velocity && sv.slip_velocity[1]) || 0;
-        tl.manipulation_phase = sv.manipulation_phase || '';
-        tl.texture_class = sv.texture_class || '';
-        tl.object_deformation = sv.object_deformation || 0;
-        tl.temperature = sv.temperature || 0;
-        tl.confidence = sv.confidence || 1;
-      tl.compliance_level = sv.compliance_level || '';
-      // find primitive for this frame
-      let prim = '';
-      for (const pa of primAnns) {{
-        if (f.frame_idx >= pa.start_frame && f.frame_idx <= pa.end_frame) {{ prim = pa.primitive_name; break; }}
-      }}
-      var primSource = '', primConf = '';
-      for (var pa2 of primAnns) {{
-        if (f.frame_idx >= pa2.start_frame && f.frame_idx <= pa2.end_frame) {{
-          primSource = pa2.source || '';
-          primConf = pa2.confidence !== undefined ? pa2.confidence : '';
-          break;
-        }}
-      }}
-      csv += f.frame_idx + ',' + f.timestamp_s + ',' + f.manipulation_phase + ',' + f.confidence + ',' + prim + ',' + primSource + ',' + primConf;
-      for (const d of dims) csv += ',' + (tl[d] || 0);
-      csv += '\\n';
+    // v3.0：导出的是后端序列化好的 V3 结构（V3_DATA），不是面板内部的
+    // ``data``。面板内部为了渲染方便保留了 V2 的 schema_v2 嵌套，直接
+    // 吐出去就是一个下游认不了的文件——名字叫 JSON，结构却是老的。
+    if (!V3_DATA) {{
+      alert(currentLang === 'zh-CN'
+        ? '当前数据无法序列化为 V3（见控制台）'
+        : 'This data could not be serialized as V3 (see console)');
+      return;
     }}
-    const blob = new Blob([csv], {{type: 'text/csv'}});
+    const blob = new Blob([JSON.stringify(V3_DATA, null, 2)], {{type: 'application/json'}});
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = 'tlabel_export.csv';
+    a.download = 'tlabel_export.v3.json';
     a.click();
-    showExportStatus(t('export.success') + ' CSV');
+    showExportStatus(t('export.success') + ' V3 JSON');
   }}
-
-  function exportHDF5() {{
-    const msg = currentLang === 'zh-CN' 
-      ? 'HDF5 导出需要使用 Python API:\\n\\ndata.export("output.hdf5")'
-      : 'HDF5 export requires Python API:\\n\\ndata.export("output.hdf5")';
-    alert(msg);
-  }}
-
   function showExportStatus(msg) {{
     const el = document.getElementById(tid + '-export-status');
     el.textContent = msg;
@@ -1739,8 +1678,6 @@ def generate_panel_html(
   document.getElementById(tid + '-btn-batch').addEventListener('click', batchPatch);
   document.getElementById(tid + '-btn-undo').addEventListener('click', undo);
   document.getElementById(tid + '-btn-export-json').addEventListener('click', exportJSON);
-  document.getElementById(tid + '-btn-export-csv').addEventListener('click', exportCSV);
-  document.getElementById(tid + '-btn-export-hdf5').addEventListener('click', exportHDF5);
   document.getElementById(tid + '-btn-episode-apply').addEventListener('click', applyEpisodeLabel);
 
   // FTP-1 Export Panel events
@@ -1868,7 +1805,7 @@ def generate_panel_html(
 
   window['_tlabel_' + tid] = {{
     prevFrame, nextFrame, jumpTo, batchPatch, undo,
-    exportJSON, exportCSV, exportHDF5, toggleLang,
+    exportJSON, toggleLang,
     applyEpisodeLabel, switchTab, handleFTP1Export, setAreaPreset, handleLeRobotCreateExport
   }};
 }})();

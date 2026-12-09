@@ -4,6 +4,106 @@ All notable changes to the TLabel project are documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+Entries before 0.26.0 are written in Chinese; from 0.26.0 onward, entries are in English to match the conventions of the GitHub community.
+
+## [0.26.0] - 2026-12-09
+
+**V3.0 lands: JSON becomes the sole export path, the V2 `json` / `csv` / `hdf5` exporters are removed, and the LeRobot v3.0 reader is rebuilt from scratch. BREAKING.**
+
+In v0.25.x two structures coexisted: `.v3.json` wrote V3, `.json` wrote V2, and `-f csv` / `-f hdf5` opened two more exits. One dataset could be written in four different structures, and a downstream consumer had to open the file to find out which one it got — exactly the problem a standard is supposed to remove.
+
+Spec clause TL-10.1-1 already designates JSON as the normative encoding. This release collapses the exits to one: every format argument ends up writing V3-spec JSON.
+
+Alongside the export change, the LeRobot v3.0 read path was rebuilt as a standalone module (`tlabel/converters/lerobot_v3.py`), and DataDex-style multi-finger datasets are now split into per-instance streams per TL-9.6.
+
+### Breaking Changes
+
+- **`export_data()` only emits V3**: `format="csv"` / `"hdf5"` / `"h5"` now raise `ValueError` explicitly rather than silently writing JSON. Silent downgrade is the worst kind — the file is named `x.csv`, the content is JSON, and the downstream CSV parser only blows up after reading a line starting with `{`, far from the actual point of failure.
+- **Suffix no longer selects the structure**: both `.json` and `.v3.json` write V3. Previously the suffix decided.
+- **Registry drops the `json` / `csv` / `hdf5` exporters**; `v3` / `ftp1` / `lerobot` / `lerobot_writeback` / `rlds` / `ros2` remain.
+- **`tlabel export -f` defaults to `v3`**.
+- **Panel export buttons**: the CSV and HDF5 buttons are removed; the JSON button now downloads the V3 structure (previously it dumped the panel's internal V2 dict with a nested `schema_v2`).
+- **`TLabelData.to_dict()` still returns the V2 structure** — it serves panel rendering and legacy code, not the export path. For V3 use `tlabel.v3.serialize.from_tlabel_data()`.
+- **Per-frame adaptive normalisation removed** (see Fixed). Signals are now expressed in raw encoding levels, not 0-1. Any downstream code that assumed the `[0, 1]` range must switch to the fixed-scale constants.
+
+### Added
+
+**LeRobot v3.0 reader (`tlabel/converters/lerobot_v3.py`, 878 lines)**
+
+- Meta parsing, video path resolution, PyAV probing, streaming FFV1 decode, and task-table reading, all independent of the adapter.
+- `lerobot_v3.load_tasks()` handles both v3 layouts: native LeRobot keeps `task` as a plain column, Daimon stores the task string in the index.
+- The Daimon adapter now delegates to this module instead of carrying its own decoder.
+
+**Multi-instance support (TL-9.6)**
+
+- `TLabelFrame.instance_id` (frame-level) and `TLabelData.instances` (dataset-level).
+- Serialisation emits `instances` once at dataset level and `instance_id` per frame, with a consistency check that every frame's `instance_id` is declared.
+- Video keys are parsed into `(modality, instance_id)` for both naming schemes:
+  - DataClaw: `observation.deformation.gripperrighttactile` -> `("deformation", "gripperright")`
+  - DataDex: `observation.deformation.cam_left_hand_indexFinger_tactile` -> `("deformation", "cam_left_hand_indexFinger")`
+- DataDex's six finger positions x three modalities (18 streams) no longer overwrite each other — the old `{modality: path}` container kept only the last one.
+
+**`contact_area` in `sensor_specific`**
+
+- The contact-area ratio was already computed but only fed `contact_transition` and was then discarded, so downstream code could never see how much of the array was pressed. It is now emitted as a five-key structured entry (`daimon:contact_area_ratio_v3`), unit `"1"`.
+- On the real Fold_the_towels data it is far more informative than `contact`: `contact` is `true` on roughly 580 of 584 frames for all six fingers (near-constant, no discriminative power), while the median `contact_area` ranges from 0.96% (index finger) to 9.15% (thumb) — a 9.5x spread.
+
+**`TLabelData.provenance`**
+
+- Dataset-level source declaration (TL-9.2-3). A different layer from `field_provenance`: the latter says how a field was produced, the former says how the dataset as a whole came to be.
+
+**`tlabel export --provenance`**
+
+- Form `type=direct_measurement,sensor_or_channel_id=gen3/0`; `input_refs` separated by `|`. Required fields for each of the five source types are listed in `--help`.
+
+**`tlabel.core.capabilities.infer_capabilities_from_frames()`**
+
+- Infers capabilities from frame content (extracted from `tlabel.demo`'s private implementation so adapters can share it).
+
+**`_fill_core_capabilities()`**
+
+- Fills in capability declarations for the 8 core fields during V3 export. TL-7.1-1 requires full declaration, but V2 capabilities are sparse — a single missing key fails the whole dataset at Structural. Values are read from the data (always `None` -> `False`, any value seen -> `True`), and what was filled is recorded in `notes`.
+
+**`tlabel validate` supports V3**
+
+- Detects `spec_version` and delegates to `tlabel.v3.validator.assess()`. Findings are grouped by `(outcome, code, clause)` and reported as "N occurrences, first example" — the same issue across hundreds of frames would otherwise drown out everything worth reading.
+
+**Post-export hints**
+
+- When provenance or coordinate frames are missing, the CLI says which clause will be reported and how to fix it, right after a successful export.
+
+### Changed
+
+- **Appendix A split into A-1 / A-2**: A-1 keeps the 7 core-field units (unchanged); A-2 is the extension unit set for `sensor_specific`, adding `kPa` (pressure) and `mm2` (area). Previously `sensor_specific` had no code for pressure or area, so it had to be tagged `"1"` per TL-9.5-6 with the real dimension buried in a free-text `definition` — machine-unreadable in practice.
+- **TL-4.2-1 scope note added**: core-field units are fixed by field name and never written in the data; `sensor_specific` entries carry their own `unit` and are validated against A-2. Clause numbering and count unchanged.
+- **A-2 inclusion rule documented**: a unit enters the table only if it actually appears in real data, has a UCUM standard code, and cannot be mistaken for another dimension. Non-physical quantities (`px`, `count`, `raw`) stay `"1"` per TL-9.5-6 and do not enter the table.
+- **`UNIT_CODES` grows from 7 to 9**: `{"N","N.m","mm","mm/s","s","Cel","1"}` -> plus `"kPa"`, `"mm2"`. `KPa`, `mm2` written as `mm²`, and `px` are still rejected by `UNIT_UNKNOWN`.
+- **`paxini_gen3` three keys switch to real units** (previously forced to `"1"` by the allow-list): `max_pressure_kpa` / `mean_pressure_kpa` -> `kPa`; `contact_area_mm2` -> `mm2`. The "Appendix A does not include it, so tag 1" workaround in the definitions is removed.
+
+### Fixed
+
+Five problems that **did not raise, did not throw, kept the frame count correct — and were still wrong**. None of them are visible from "the tests pass"; they only surface by reading the code against measured distributions.
+
+- **Per-frame adaptive normalisation made frames incomparable (most severe)**: `_extract_ffv1_frames` took each plane's median as baseline and used the 99th percentile as the denominator for `gbrp16le`, and the in-frame maximum as the denominator for `gray16le`. Every frame was stretched to 0-1 independently, so noise in a no-contact frame was amplified to the same magnitude as a real contact frame, and `contact` drifted frame to frame. Measured on Daimon 320x240x3 `gbrp16le` over 400 frames: the per-frame median drifts only 23 levels (baseline estimation is reliable), while the max varies 30000-30122 and the count of pixels above `baseline+15` swings 0-47360. The problem was the moving denominator, not the baseline. `_to_signal()` now removes the baseline and applies **no scaling**, so the output is in encoding levels (1.0 = one 16-bit code level); downstream thresholds use fixed constants (`TACTILE_NOISE_STD=3.04`, `TACTILE_NOISE_GATE=15.2` at 5 sigma, `TACTILE_FULL_SCALE=65535.0`).
+- **Optical flow was always zero**: `_compute_optical_flow_from_tactile` did `np.clip(frame, 0, 1) * 255`. With encoding-level signals, `clip(0, 1)` collapses the whole image to 1.0, x255 = all white, flow identically 0. Switched to a fixed gain `TACTILE_FLOW_GAIN`.
+- **`task` was always `"unknown task"`**: `_load_tasks` hard-coded `df["vlm_hybrid_task"]`, a DM-DataClaw **v1.x** column name. Neither v3 layout uses it.
+- **`object_deformation` silently inflated to millimetres**: `TLabelSchemaV2.from_tlabel_v1` has a generic fallback that maps `deformation_magnitude` into `object_deformation`. That path is for datasets that genuinely report millimetres; Daimon supplies an image-intensity RMS (dimensionless), which would be silently treated as mm. `extract_schema` now explicitly sets `schema.object_deformation = None`.
+- **`raw_sensor_values` held derived values**: the derived RMS was being written into `raw_sensor_values`. Per TL-9.5-4 that container is for raw readings only (images, pressure matrices, voltages). Daimon's raw reading is an FFV1 video stream, not a scalar dict, so the field stays `None`.
+- **`RMS = 0.0` was discarded as "not measured"**: the guard was `if _rms:`, and `0.0` is falsy. On real data frames 0 and 1 are pure baseline, so their RMS is exactly 0.0 and the whole `deformation_image_rms` entry was dropped. Per the missing-value trichotomy, `0.0` means "measured zero" and `None` means "not measured" — different facts. Changed to `is not None` on both code paths.
+- **A bare `instance_id` string in `sensor_specific`**: `instance_id` is a frame-level field (TL-9.6-1); keeping a second copy was redundant and triggered `SENSOR_SPECIFIC_UNSTRUCTURED` (TL-9.5-3). Removed from `sensor_specific`, kept at frame level only.
+- **`CENTROID_CONTACT_INCONSISTENT` false positive**: TL-5.2-7 explicitly allows a producer that cannot convert sensor pixels to millimetres to set `contact_centroid` to null and mark it `unsupported`. The validator still reported a warning when `status=unsupported`, penalising exactly the producers that followed the rule. It now only fires on `not_acquired`.
+- **`depth.cam_third_view` misread as a seventh finger**: the modality splitter treated any `depth.*` video as a tactile stream, so the third-person depth camera became an extra instance with no tactile data. A depth stream now requires a `_tactile` suffix to count as a tactile channel.
+- **`tlabel_format` adapter falsely declared `contact` as `false`**: old-format files carry 22-dimension-era capabilities (`has_image` / `dimensions`), which normalise to an empty set, so `setdefault("contact", False)` fired even though the frames clearly contain contact data. Exporting to V3 produced "declared false but a non-null value was supplied" (TL-7.3-1), and a downstream consumer filtering by caps would drop the entire column. Now inferred from frame content, only filling keys the file did not declare.
+- **`validate` applied V2 rules to V3 files**: it reported entirely spurious errors (missing `schema_version`, missing `schema_v2`), making users think the file was broken.
+
+### Known Limitations
+
+- **V2 data cannot reach Extended on migration**: V2's `sensor_specific` holds bare scalars, so `migrate_dataset()` produces `SENSOR_SPECIFIC_UNSTRUCTURED` (TL-9.5-3) for every such entry and the dataset caps at Core. To reach Extended you must restructure those entries into the five-key form by hand; the migration tool does not attempt to guess units or definitions.
+- **`migrate_dataset()` only reads the `schema_v2` key**: files from the 0.4.x era use a `tlabel_v2` key and raise `MigrationSourceUnsupported`. Files produced by 0.25.x use `schema_v2` and migrate fine.
+- **V2 migration lacks coordinate frames**: V2 has no such concept, so `frames_of_reference` is empty and vector fields are reported as `FRAME_NOT_DECLARED` (TL-8.1-1, hard error). This **cannot be auto-filled** — `frame_type` / `handedness` / `reference_object` are physical facts about the sensor, and guessing wrong breaks every downstream coordinate transform. Declare them explicitly through the Python API.
+- **`normalize_capabilities` only recognises V2 key names**: passing `normal_force` is silently dropped; you must pass `force_magnitude`. This is a genuine "V3 name does not get in" defect, to be fixed.
+- **Video/parquet frame-count mismatch is silent**: LeRobot v3 writes 3265 video frames against `total_frames=3260` (one extra per episode at the tail). `load()` follows the parquet count and ignores the extra frames — safe, but no warning is emitted. The reverse (video shorter than parquet) reuses the last frame after `StopIteration`.
+
 ## [0.25.3] - 2026-12-02
 
 **技术债清零：缺失值不再被静默填成 0.0，代理值不再冒充 SI 单位。BREAKING。**

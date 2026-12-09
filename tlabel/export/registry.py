@@ -354,81 +354,92 @@ class ExporterRegistry:
 # Basic Exporters — 基础格式（零配置，直接导出）
 # ============================================================
 
-class _JSONExporter(ExporterBase):
-    """TLabel Format v2 JSON — 零配置"""
+
+class _V3JSONExporter(ExporterBase):
+    """TLabel V3 dataset JSON — 唯一出口
+
+    写的是 V3 的嵌套 dataset（capabilities / provenance /
+    frames_of_reference / 每帧 field_status）。V3 结构可以直接喂给
+    ``tlabel.v3.validator.assess()`` 判级，也可以交给任何按 v3.0
+    规范实现的第三方消费端。
+
+    v3.0 起 V2 的 json / csv / hdf5 三个出口已移除，见
+    ``tlabel.export.writer`` 的模块说明。
+    """
 
     def spec(self) -> ExporterSpec:
         return ExporterSpec(
-            id="json",
-            name="TLabel JSON",
-            description="TLabel Format v2 原生 JSON 格式，保留全部标注信息",
+            id="v3",
+            name="TLabel V3 JSON",
+            description=(
+                "TLabel v3.0 规范结构（capabilities / provenance / "
+                "frames_of_reference / 帧级 status），可直接用 assess() 判级"
+            ),
             category="basic",
-            icon="📄",
-            file_ext=".json",
+            icon="🧬",
+            file_ext=".v3.json",
+            fields=[
+                ExportField(
+                    key="include_notes",
+                    label="保留转换说明",
+                    field_type=FieldType.BOOL,
+                    required=False,
+                    default=True,
+                    description=(
+                        "notes 记录桥接过程中丢弃了什么（字段转不过去、能力映射不上等），"
+                        "不是规范的一部分。关掉后产物是纯规范结构，但也看不到丢弃了什么"
+                    ),
+                ),
+                ExportField(
+                    key="time_base",
+                    label="时间基准",
+                    field_type=FieldType.SELECT,
+                    required=False,
+                    default="dataset_start",
+                    options=[
+                        {"value": "dataset_start", "label": "数据集起点"},
+                        {"value": "session_start", "label": "会话起点"},
+                        {"value": "unix_epoch", "label": "Unix 时间戳"},
+                        {"value": "device_clock", "label": "设备时钟"},
+                    ],
+                    description="TL-9.7-2：timestamp_s 的原点，必须声明",
+                ),
+            ],
         )
 
     def export(self, data, output_path, **kwargs) -> ExporterResult:
-        from tlabel.export.writer import _export_json
-        path = _export_json(data, str(output_path))
-        size = Path(path).stat().st_size if Path(path).exists() else 0
+        from tlabel.export.writer import _export_v3_json
+
+        include_notes = kwargs.pop("include_notes", True)
+        path = _export_v3_json(
+            data, str(output_path), include_notes=include_notes, **kwargs
+        )
+        p = Path(path)
+        size = p.stat().st_size if p.exists() else 0
+
+        stats = {"num_frames": data.num_frames}
+        # 把转换说明的条数带出来：UI 上能提示「这次转换丢了 3 项」，
+        # 不用打开文件才知道。条数为 0 时不加这个键，避免噪音。
+        if include_notes:
+            try:
+                from tlabel.v3.serialize import from_tlabel_data
+                notes = from_tlabel_data(data).get("notes") or []
+                if notes:
+                    stats["conversion_notes"] = len(notes)
+            except Exception:
+                pass
+
+        code = (
+            f"from tlabel.export.writer import export_data\n\n"
+            f'export_data(data, "{path}", format="v3")'
+        )
         return ExporterResult(
             output_path=path,
-            format_id="json",
-            format_name="TLabel JSON",
+            format_id="v3",
+            format_name="TLabel V3 JSON",
             file_size_bytes=size,
-            stats={"num_frames": data.num_frames},
-        )
-
-
-class _CSVExporter(ExporterBase):
-    """CSV 平面表 — 零配置"""
-
-    def spec(self) -> ExporterSpec:
-        return ExporterSpec(
-            id="csv",
-            name="CSV",
-            description="CSV 平面表，每帧一行，22维特征展开，方便 Excel/ pandas 分析",
-            category="basic",
-            icon="📊",
-            file_ext=".csv",
-        )
-
-    def export(self, data, output_path, **kwargs) -> ExporterResult:
-        from tlabel.export.writer import _export_csv
-        path = _export_csv(data, str(output_path))
-        size = Path(path).stat().st_size if Path(path).exists() else 0
-        return ExporterResult(
-            output_path=path,
-            format_id="csv",
-            format_name="CSV",
-            file_size_bytes=size,
-            stats={"num_frames": data.num_frames},
-        )
-
-
-class _HDF5Exporter(ExporterBase):
-    """HDF5 科学计算格式 — 零配置"""
-
-    def spec(self) -> ExporterSpec:
-        return ExporterSpec(
-            id="hdf5",
-            name="HDF5",
-            description="HDF5 格式，适合科学计算和大规模数据集",
-            category="basic",
-            icon="🔬",
-            file_ext=".h5",
-        )
-
-    def export(self, data, output_path, **kwargs) -> ExporterResult:
-        from tlabel.export.writer import _export_hdf5
-        path = _export_hdf5(data, str(output_path))
-        size = Path(path).stat().st_size if Path(path).exists() else 0
-        return ExporterResult(
-            output_path=path,
-            format_id="hdf5",
-            format_name="HDF5",
-            file_size_bytes=size,
-            stats={"num_frames": data.num_frames},
+            stats=stats,
+            generated_code=code,
         )
 
 
@@ -617,22 +628,16 @@ class _LeRobotExporter(ExporterBase):
         """
         from tlabel.converters.lerobot import tlabel_to_lerobot
 
-        # 需要先保存 TLabel JSON 作为中间文件
-        import tempfile, json
-        tmp_json = Path(output_path).parent / ".tlabel_export_tmp.json"
-        from tlabel.export.writer import _export_json
-        _export_json(data, str(tmp_json))
-
-        try:
-            tlabel_to_lerobot(
-                str(tmp_json),
-                str(output_path),
-                tactile_field=kwargs.get("tactile_field", "observation.tactile"),
-                action_field=kwargs.get("action_field", "action"),
-                overwrite=kwargs.get("overwrite", False),
-            )
-        finally:
-            tmp_json.unlink(missing_ok=True)
+        # 直接传 TLabelData 对象，不走「先落盘成 JSON 再读回」的中转。
+        # 中转那一步在 V2 时代是为了让 tlabel_to_lerobot 只认文件路径，
+        # 现在它两种都收，就没必要多写一个临时文件了。
+        tlabel_to_lerobot(
+            data,
+            str(output_path),
+            tactile_field=kwargs.get("tactile_field", "observation.tactile"),
+            action_field=kwargs.get("action_field", "action"),
+            overwrite=kwargs.get("overwrite", False),
+        )
 
         code = (
             f"from tlabel.converters.lerobot import tlabel_to_lerobot\n\n"
@@ -815,9 +820,7 @@ def get_registry() -> ExporterRegistry:
     if _registry is None:
         _registry = ExporterRegistry()
         # 基础格式
-        _registry.register(_JSONExporter())
-        _registry.register(_CSVExporter())
-        _registry.register(_HDF5Exporter())
+        _registry.register(_V3JSONExporter())
         # 生态集成
         _registry.register(_FTP1Exporter())
         _registry.register(_LeRobotExporter())

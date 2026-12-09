@@ -56,7 +56,16 @@ class Report:
 
     findings: List[Finding] = field(default_factory=list)
     frames_checked: int = 0
+    #: 本次校验**实际跑的层级**（TL-10.2）。这是「按哪一级查的」，
+    #: 不是「达到了哪一级」——后者看 achieved_level。两者混用会产生
+    #: 一个具体错误：一份连 Core 都过不了的数据，level="core" 而
+    #: ok=False，下游只读 level 就会以为它是 Core 级。
     level: str = "structural"
+    #: 从数据自身算出来的符合性等级（TL-10.2-1 / TL-10.2-4）。
+    #:
+    #: `validate()` 不填（它只按指定层级查）；`assess()` 才填。
+    #: 取值 None / "structural" / "core" / "extended"，None 表示连结构都不过。
+    achieved_level: Optional[str] = None
     #: 本级别**没有执行**的检查（TL-10.2-3）。
     #:
     #: 必须有这个字段，因为「通过了」和「没查」在报告里长得一模一样——
@@ -82,6 +91,16 @@ class Report:
         return not self.errors
 
     @property
+    def conformant(self) -> bool:
+        """TL-10.2-2：只有 Core / Extended 可以声明符合 TLabel V3.0。
+
+        Structural 是验证范围，不是符合等级。一个只查键和类型的验证器
+        完全不检查全局 MUST（非空字段有来源、能力与值一致、向量引用
+        坐标系），却报告「符合」，会让使用者以为数据已达标。
+        """
+        return self.achieved_level in ("core", "extended")
+
+    @property
     def codes(self) -> List[str]:
         return [f.code for f in self.errors]
 
@@ -89,6 +108,8 @@ class Report:
         return {
             "ok": self.ok,
             "level": self.level,
+            "achieved_level": self.achieved_level,
+            "conformant": self.conformant,
             "frames_checked": self.frames_checked,
             "not_performed": list(self.not_performed),
             "errors": [f.as_dict() for f in self.errors],
@@ -385,14 +406,26 @@ def _check_capability_consistency(ctx: _Ctx, path: str, frame: Dict[str, Any]) -
     # （TL-4.1），而数据里没有「理由」的存放位置——warning 是唯一的提示通道。
     # 只在有状态声明时才报：contact=true、centroid=null、无状态这个组合
     # 已经由 TL-7.3-2 报过 error，同一个根因不再叠加。
+    #
+    # 但状态本身就是正当理由时不能报。TL-5.2-7 明确写了一条合法路径：
+    # 「无法把传感器像素换算成毫米的生产者 MUST 把 contact_centroid 置 null
+    # 并标 unsupported」。这类数据 contact=true + centroid=null +
+    # status=unsupported 是**完全按规范做的**，再报 warning 等于让守规矩的
+    # 生产者背一条偏离记录。同理 not_applicable（该传感器没有这个概念）和
+    # unknown_for_migration（迁移来的，源数据就没这个量）也都不是偏离。
+    #
+    # 只有 not_acquired 才是「本来给得出、这次没给」，那才是 TL-5.2-4 想提的醒。
     _ct = frame.get("contact")
     _cen = frame.get("contact_centroid")
-    if _ct is True and _cen is None and status.get("contact_centroid") is not None:
+    _cen_status = status.get("contact_centroid")
+    _cen_justified = _cen_status in ("unsupported", "not_applicable",
+                                     "unknown_for_migration")
+    if _ct is True and _cen is None and _cen_status is not None and not _cen_justified:
         ctx.warn(
             "CENTROID_CONTACT_INCONSISTENT", "TL-5.2-4",
             f"{path}.contact_centroid",
             f"contact 为 true，但 contact_centroid 为 null"
-            f"（状态 {status.get('contact_centroid')}）；有接触时建议给出接触位置",
+            f"（状态 {_cen_status}）；有接触时建议给出接触位置",
         )
     elif _ct is False and _cen is not None:
         ctx.warn(
@@ -435,6 +468,34 @@ def _check_capability_consistency(ctx: _Ctx, path: str, frame: Dict[str, Any]) -
             )
 
 
+def _dataset_provenance_entry(ctx: _Ctx) -> Optional[Dict[str, Any]]:
+    """TL-9.2-3：把数据集级 provenance 当成字段来源条目，可解析则返回副本。
+
+    「能从上层解析」不是免检通行证。一个只写了 `{"device": {...}}` 的数据集级
+    provenance 解析不出任何字段的来源——它说的是「数据来自哪台设备」，不是
+    「这个字段的值是怎么产生的」。后者需要 `type`，而 `type` 决定该类型还
+    要带哪些必填项（TL-9.3-2）。
+
+    所以可解析的条件是两条同时成立：
+        1. 上层声明了 type，且 type 在五类内；
+        2. 该 type 的必填项齐全（否则「可解析」只是名义上的）。
+
+    注意这里**不**预先排除「字段自身约束」。解析出来的条目要回到
+    `_check_provenance` 继续走通用检查，所以 `slip_event` 声明
+    direct_measurement 会被 TL-5.6-1 报出来——报的是「滑移不能是直接测量」，
+    而不是「没有来源」。后者虽然也不算错，但按条款号回溯的人会看到一条
+    生产者义务，找不到真正的问题。
+    """
+    prov = ctx.dataset.get("provenance") or {}
+    ptype = prov.get("type")
+    if ptype is None or ptype not in S.PROVENANCE_TYPES:
+        return None
+    missing = [k for k in S.PROVENANCE_REQUIRED_KEYS.get(ptype, ()) if not prov.get(k)]
+    if missing:
+        return None
+    return dict(prov)
+
+
 def _check_provenance(ctx: _Ctx, path: str, frame: Dict[str, Any]) -> None:
     prov = frame.get("field_provenance") or {}
 
@@ -445,13 +506,20 @@ def _check_provenance(ctx: _Ctx, path: str, frame: Dict[str, Any]) -> None:
         fpath = f"{path}.{name}"
         entry = prov.get(name)
 
-        # TL-9.2-1：非 null 值必须有来源
+        # TL-9.2-1 + TL-9.2-3：非 null 值必须有来源。来源可以在字段级，
+        # 也可以从更粗层（生产者/会话/设备）解析——判定见 _resolvable_from_dataset。
+        # 两者都没有才是错：值摆在那里却说不清怎么来的，下游无法复现也无法判断可信度。
         if not isinstance(entry, dict):
-            ctx.err(
-                "VALUE_WITHOUT_PROVENANCE", "TL-9.2-1", fpath,
-                f"{name} 非 null，但没有 field_provenance 条目",
-            )
-            continue
+            entry = _dataset_provenance_entry(ctx)
+            if entry is None:
+                ctx.err(
+                    "VALUE_WITHOUT_PROVENANCE", "TL-9.2-1", fpath,
+                    f"{name} 非 null，但没有 field_provenance 条目，"
+                    f"且数据集级 provenance 也解析不出来源（TL-9.2-3）",
+                )
+                continue
+            # 从上层解析出来的条目继续接受字段级约束（TL-5.6-1 等）——
+            # 来源写在哪一层，都不能改变「这个量能不能直接测量」。
 
         ptype = entry.get("type")
         if ptype is None:
@@ -1014,6 +1082,13 @@ def _check_dataset_key_names(ctx: _Ctx) -> None:
 
 
 def _check_extensions(ctx: _Ctx, path: str, frame: Dict[str, Any], level: str) -> None:
+    """Extended 专属检查：`sensor_specific` 条目结构化 + 单位是 UCUM 码。
+
+    已知缺口：TL-10.2 表要求 Extended 达到「`method_id` 可追溯」，这里只
+    检查条目里**有** `method_id` 这个键，不检查它指向的方法真的注册过。
+    可追溯需要一张方法注册表（记录方法是什么、参数、适用传感器），尚未实现。
+    不假装查了——查不了就不查，缺口写在这里，不写进代码逻辑。
+    """
     if level != "extended":
         return
     ss = frame.get("sensor_specific")
@@ -1052,14 +1127,22 @@ def _check_extensions(ctx: _Ctx, path: str, frame: Dict[str, Any], level: str) -
 
 def validate(dataset: Dict[str, Any], level: str = "core") -> Report:
     """
-    校验一份 V3.0 数据集。
+    按指定层级校验一份 V3.0 数据集。
 
     参数：
         dataset: 含 `capabilities`、`frames_of_reference`、`frames` 的字典。
-        level:   "structural" | "core" | "extended"（TL-10.2）
+        level:   "structural" | "core" | "extended"。这是**要按哪一级查**，
+                 不是「这份数据达到了哪一级」——后者用 `assess()`。
 
     返回：
         Report。`ok` 为 True 表示无 error（warning 与 not_verified 不算失败）。
+        `level` 回显入参；`achieved_level` 恒为 None（本函数不判级）。
+
+    为什么 level 是入参而不是算出来的：校验器的分层是**检查范围**，调用者
+    有时确实只需要「只跑结构检查看看」（快，只查键和类型）。但 TL-10.2-1
+    要求报告 achieved level，判级必须由 `assess()` 完成——它跑遍所有层级，
+    再按结果回推。把两件事塞进一个函数会让 `level` 同时承担两个含义，
+    那正是 V2 里 `compliance_level` 出问题的方式：一个字段，两个真相源。
     """
     report = Report(level=level)
     report.not_performed = list(_SKIPPED_AT.get(level, []))
@@ -1254,3 +1337,60 @@ def validate_frame(
     ds = dict(dataset)
     ds["frames"] = [frame]
     return validate(ds, level=level)
+
+
+def assess(dataset: Dict[str, Any]) -> Report:
+    """
+    自动判定这份数据达到的符合性等级（TL-10.2-1 / TL-10.2-4）。
+
+    TL-10.2-4 要求等级「从记录自身的 `capabilities` 和 `field_status` 算出来」，
+    不是读存储字段，也不是由调用者声明。本函数就是那个「算」的过程：
+
+        1. 跑 structural。有 error → achieved = None（连结构都不过）
+        2. 跑 core。有 error → achieved = "structural"（结构过，Core 不过）
+        3. 跑 extended。有 error → achieved = "core"，否则 "extended"
+
+    返回的 Report 是**跑得最全的那一次**（extended），并补齐：
+
+        achieved_level —— 算出来的等级（None / "structural" / "core" / "extended"）
+        conformant     —— achieved_level 是否在 ("core", "extended") 内（TL-10.2-2）
+        not_performed  —— 相对于 achieved_level，哪些检查没做（TL-10.2-3）
+
+    `achieved_level="structural"` **不是**符合等级。TL-10.2-2 明确 Structural
+    验证单独不得声明符合，`conformant` 为 False 就是这层意思。
+
+    为什么最多跑三遍：正常路径只跑两遍（core + extended），只有失败时才补跑
+    structural。另一种做法是给每条 Finding 标 layer、一次跑完再统计，但那要给
+    100+ 处 `ctx.err()` 调用点逐个标注，标错一处就判错级——多跑一遍更可靠。
+
+    已知缺口：Extended 的「`method_id` 可追溯」目前只查键存在，不查方法真的
+    注册过。可追溯需要一张方法注册表，未实现（见 `_check_extensions`）。
+    """
+    # 第一关：结构。连键和类型都不对，后面所有语义检查都建立在错的前提上。
+    structural = validate(dataset, level="structural")
+    if not structural.ok:
+        # validate() 已按 level="structural" 填好 not_performed（六条语义检查）。
+        structural.achieved_level = None
+        return structural
+
+    # 第二关：Core。能力/状态/值一致、非 null 值有来源、坐标系可解析。
+    core = validate(dataset, level="core")
+    if not core.ok:
+        core.achieved_level = "structural"
+        # Core 都没过，Extended 的检查根本没跑——必须明说，不能让它看起来像查过。
+        core.not_performed = list(_SKIPPED_AT["extended"]) + [
+            "core-level checks failed; extended checks were not executed (TL-10.2)",
+        ]
+        return core
+
+    # 第三关：Extended。sensor_specific 全结构化 + 单位 UCUM。
+    extended = validate(dataset, level="extended")
+    if extended.ok:
+        extended.achieved_level = "extended"
+        return extended
+
+    extended.achieved_level = "core"
+    extended.not_performed = [
+        "extended-level checks failed; achieved level capped at Core (TL-10.2)",
+    ]
+    return extended

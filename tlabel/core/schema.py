@@ -365,7 +365,15 @@ class TLabelSchemaV2:
             )
 
         # 4. contact=true 时 contact_centroid 不能为 null
-        if self.contact is True and self.contact_centroid is None:
+        # v3.0（TL-5.2-4 / TL-5.2-7）：有豁免。TL-5.2-4 是 SHOULD 不是 MUST，
+        # TL-5.2-7 明确要求「换算不了毫米就置 null」。如果能力声明已经说
+        # contact_centroid=False，再强制要求它有值就是自相矛盾 —— 会逼生产者
+        # 把像素或归一化坐标塞进一个单位是 mm 的字段。
+        _no_centroid_cap = bool(
+            capabilities and capabilities.get("contact_centroid") is False
+        )
+        if (self.contact is True and self.contact_centroid is None
+                and not _no_centroid_cap):
             errors.append("contact_centroid is required when contact=true")
 
         # 5. contact_centroid 维度检查
@@ -373,7 +381,18 @@ class TLabelSchemaV2:
             if not isinstance(self.contact_centroid, (list, tuple)) or len(self.contact_centroid) != 2:
                 errors.append("contact_centroid must be [x, y] (2 floats)")
 
-        # 6. compliance_level 条件必填
+        # 6. 条件必填
+        #
+        # 这条逻辑方向是反的：用人工填的 compliance_level 反推「这个字段该
+        # 不该有值」，而正本 TL-10.2-4 说等级是能力的函数，不是反过来。
+        #
+        # v3.0 试过改成「capabilities 说能测就必须有值」，跑全量测试挂了 4 个
+        # —— 因为 V2 里没有 field_status，「声明能测但这次没采到」在 V2 层面
+        # 无法表达，改成能力驱动会产生假阳性。
+        #
+        # 正确的做法在 V3：`v3.validator._check_capability_consistency()` 用
+        # capabilities + field_status 一起判断，能区分「没测到」和「测到零」。
+        # V2 保持原样，它是历史格式，不再加新语义。
         level_order = {"L1": 1, "L2": 2, "L3": 3, "L4": 4}
         level_num = level_order.get(self.compliance_level, 0)
 

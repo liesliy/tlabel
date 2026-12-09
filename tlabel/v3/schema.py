@@ -154,12 +154,15 @@ MEASUREMENT_TARGET_VALUES: FrozenSet[str] = frozenset(
 
 #: 附录 A 的 UCUM 单位码（TL-4.2-1）。
 #:
-#: 核心字段的单位由字段定义固定（centroid=mm、force=N、torque=N.m、
-#: slip_velocity=mm/s、temperature=Cel），数据里不写单位——写出来就有两个
-#: 真相源（TL-4.2-2）。这个集合只用于 `sensor_specific` 里生产者自报的单位，
-#: 以及拒绝「把像素当长度」这类冒名单位。
+#: 分两张表：A-1 是核心字段单位，由字段定义固定（centroid=mm、force=N、
+#: torque=N.m、slip_velocity=mm/s、temperature=Cel），数据里不写单位——写出来
+#: 就有两个真相源（TL-4.2-2）；A-2 是 `sensor_specific` 里生产者自报单位的
+#: 允许集。本集合是两张表的并集。
+#:
+#: A-2 的收录门槛（见附录 A）：真实数据里出现过、UCUM 有标准码、不会被误用为
+#: 其他量纲。`px`/`count`/`raw` 这类非物理量一律按 TL-9.5-6 记 "1"，不进本集合。
 UNIT_CODES: FrozenSet[str] = frozenset(
-    {"N", "N.m", "mm", "mm/s", "s", "Cel", "1"}
+    {"N", "N.m", "mm", "mm/s", "s", "Cel", "1", "kPa", "mm2"}
 )
 
 CENTROID_METHOD_VALUES: FrozenSet[str] = frozenset({"geometric", "pressure_weighted"})

@@ -180,6 +180,62 @@ def normalize_capabilities(
     return cleaned
 
 
+def _value_has_signal(value: object) -> bool:
+    """判断一个维度取值是否携带真实输出（而非占位零值）。"""
+    if isinstance(value, (list, tuple)):
+        return any(
+            v is not None and abs(float(v)) > 0.0 for v in value
+        )
+    try:
+        return abs(float(value)) > 0.0
+    except (TypeError, ValueError):
+        # 枚举等非数值类型：只要能取到就不是缺失
+        return True
+
+
+def infer_capabilities_from_frames(frames: Iterable[object]) -> Dict[str, bool]:
+    """扫描帧内容反推 capabilities 声明（13 键全集，未扫到的补 False）。
+
+    为什么需要这个：旧 TLabel Format 文件的 capabilities 是 22 维时代的
+    ``has_image`` / ``dimensions`` 之类，与 Schema V2 的 13 个能力键没有
+    逐键对应关系，归一化后是空集。此时若退化为「只声明 contact: false」，
+    导出文件的 ``capabilities`` 就与实际帧内容自相矛盾——例如文件里有
+    106 帧 force_magnitude 真实数据，文件头却写没有，下游按 caps 解析会
+    整列漏读。V3 更严格：声明 false 却给了非 null 值，直接报 TL-7.3-1。
+
+    判定规则：
+
+    - ``None`` 是 tlabel 表达「该帧缺失此维度」的唯一标记，跳过；
+    - bool 键取到 ``False`` 也算有效输出（「这一帧没有接触」是判断，不是缺失）；
+    - 数值与向量只在出现过非零值时声明，避免把全零占位列误报为能力；
+    - 结果补齐 13 键：``contact`` 必填（TL-7.4-1），其余扫不到就补 False
+      ——「扫不到值」本身就是一个判断，缺键会让下游分不清「没有」和「没声明」。
+
+    参数:
+        frames: ``TLabelFrame`` 序列（读 ``frame.schema_v2`` 的属性）。
+    """
+    inferred: Dict[str, bool] = {}
+    for frame in frames:
+        schema = getattr(frame, "schema_v2", None)
+        if schema is None:
+            continue
+        for key in CAPABILITY_KEYS:
+            if inferred.get(key):
+                continue
+            value = getattr(schema, key, None)
+            if value is None:
+                continue
+            if isinstance(value, bool) or _value_has_signal(value):
+                inferred[key] = True
+        if len(inferred) == len(CAPABILITY_KEYS):
+            break
+
+    inferred.setdefault("contact", False)
+    for key in CAPABILITY_KEYS:
+        inferred.setdefault(key, False)
+    return inferred
+
+
 __all__ = [
     "CAPABILITY_KEYS",
     "REQUIRED_CAPABILITY_KEYS",
@@ -191,4 +247,5 @@ __all__ = [
     "capabilities_subset",
     "normalize_capabilities",
     "strict_enabled",
+    "infer_capabilities_from_frames",
 ]

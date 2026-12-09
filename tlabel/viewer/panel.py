@@ -60,6 +60,19 @@ class TLabelPanel:
         """Jupyter自动调用渲染面板"""
         data_dict = self.data.to_dict()
 
+        # v3.0：面板的「导出」按钮要吐 V3 规范结构。面板内部渲染仍用 V2
+        # 结构（data_dict，帧里带 schema_v2 嵌套），但导出物必须是下游能
+        # 直接吃的规范 JSON——两者不能是同一份。
+        # 序列化失败不阻断面板渲染，只让导出按钮明确提示失败，不静默给出
+        # 一个结构不对的文件。
+        try:
+            from tlabel.v3.serialize import from_tlabel_data
+            v3_dict = from_tlabel_data(self.data)
+        except Exception as exc:  # noqa: BLE001
+            import warnings
+            warnings.warn(f"V3 序列化失败，面板导出按钮不可用：{exc}")
+            v3_dict = None
+
         episode_info = {}
         if hasattr(self.data, 'episode_info') and self.data.episode_info:
             episode_info = self.data.episode_info
@@ -108,6 +121,7 @@ class TLabelPanel:
             predict_highlights=predict_highlights,
             auto_label_summary=self._auto_label_summary,
             tactile_images=tactile_images,  # v0.12: 传入图像数据
+            v3_dict=v3_dict,                # v3.0: 导出按钮用的规范结构
         )
 
     def __repr__(self):

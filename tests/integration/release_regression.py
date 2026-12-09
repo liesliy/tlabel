@@ -210,13 +210,13 @@ def test_auto_detect():
     # dir with all_data_direction.json → touchd
     touchd_dir = os.path.join(tmpdir, "touchd")
     os.makedirs(touchd_dir, exist_ok=True)
-    with open(os.path.join(touchd_dir, "all_data_direction.json"), "w") as f:
+    with open(os.path.join(touchd_dir, "all_data_direction.json"), "w", encoding="utf-8") as f:
         json.dump({}, f)
     assert auto_detect_format(touchd_dir) == "touchd"
 
     # tlabel format json
     tlabel_path = os.path.join(tmpdir, "test.json")
-    with open(tlabel_path, "w") as f:
+    with open(tlabel_path, "w", encoding="utf-8") as f:
         json.dump({"schema_version": "0.4.0", "frames": []}, f)
     assert auto_detect_format(tlabel_path) == "tlabel"
 

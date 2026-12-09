@@ -6,7 +6,9 @@
   - LeRobot v3.0 的 file_index 模板：拿不到真实映射必须报错，不能取模猜
   - force_magnitude = 各指力矢量模长之和（N，可跨指相加的标量）
   - force_vector / torque_vector = 受力最大那指的局部系矢量
-  - contact_centroid 落在手指序位空间（不是物理坐标）
+  - contact_centroid / slip_velocity / object_deformation 恒 null：
+    序位空间不是 mm、序位空间/秒不是 mm/s、弹性体形变不是物体形变
+    （TL-5.2-7 / TL-5.7-1 / TL-6.4-1）；真值留在 sensor_specific
   - contact_region 恒为 "digital"（指尖，不是手掌）
   - 无接触帧降 L1（L2+ 要求 force_magnitude 非 None）
   - 分段标注 → manipulation_phase，段外按接触状态补
@@ -26,7 +28,6 @@ import pytest
 
 from tlabel.adapters.base import DataAdapterBase
 from tlabel.core.registry import get_adapter, list_builtin_adapters
-from tlabel.core.schema import VALID_CONTACT_REGIONS, TLabelSchemaV2
 
 pq = pytest.importorskip("pyarrow.parquet")
 pa = pytest.importorskip("pyarrow")
@@ -361,15 +362,38 @@ class TestExtractSchema:
         assert s.contact is True
         assert s.compliance_level == "L3"
 
-    def test_force_magnitude_is_sum_of_norms(self, adapter, groups):
-        # thumb |F| = sqrt(3^2+4^2) = 5；index |F| = sqrt(12^2+5^2) = 13
-        # 和 = 18，而不是合矢量的模（那需要坐标变换）
+    def test_force_magnitude_is_strongest_finger_normal_component(self, adapter, groups):
+        """force_magnitude 是**受力最大那指**的法向分量 |fz|，不是整手求和。
+
+        两条约束同时成立：
+        - TL-5.3-2：法向力是 |F·n|，不是 ‖F‖（模长把切向分量也算进去）
+        - TL-5.3-3：normal_force 必须能被 force_vector 复算出来。force_vector
+          是单指矢量，所以 normal_force 也必须是单指的——填整手之和的话，
+          复算永远对不上（除非只有一指接触）。
+
+        本用例：thumb 力矢量 (3,4,10) 模长 11.18；index (12,5,5) 模长 13.93。
+        受力最大是 index，所以 force_magnitude = |5.0| = 5.0。
+        整手汇总（各指 |fz| 之和 = 15.0、各指模长之和 = 25.11）在
+        sensor_specific 里，键名写明是求和。
+        """
+        stats = []
         s = adapter.extract_schema({
             "tactile": _frame(right_thumb_fx=3.0, right_thumb_fy=4.0,
-                              right_index_fx=12.0, right_index_fy=5.0),
+                              right_thumb_fz=10.0,
+                              right_index_fx=12.0, right_index_fy=5.0,
+                              right_index_fz=5.0),
             "groups": groups,
-        })
-        assert s.force_magnitude == pytest.approx(18.0, abs=1e-3)
+        }, _stats_out=stats)
+        assert s.force_magnitude == pytest.approx(5.0, abs=1e-3)
+        assert s.force_vector == pytest.approx([12.0, 5.0, 5.0], abs=1e-4)
+        # 自洽：|F·n| 能直接由 force_vector 复算
+        assert s.force_magnitude == pytest.approx(abs(s.force_vector[2]), abs=1e-6)
+
+        aux = stats[1]
+        assert aux["total_normal_force_N"] == pytest.approx(15.0, abs=1e-3)
+        assert aux["total_force_norm_N"] == pytest.approx(
+            11.1803 + 13.9284, abs=1e-2)
+        assert aux["force_reference_finger"] == ["right", "index"]
 
     def test_force_vector_is_strongest_finger(self, adapter, groups):
         s = adapter.extract_schema({
@@ -388,44 +412,66 @@ class TestExtractSchema:
         assert f.sensor_specific["force_vector_frame"] == \
             "fingertip_elastomer_local"
 
-    def test_contact_region_is_digital(self, adapter, groups):
+    def test_contact_region_is_null(self, adapter, groups):
+        """v3.0：恒 None。
+
+        "指尖传感器"是传感器的结构事实，不是这一帧的测量结果。原来写死
+        "digital" 是恒真的，没有信息量，而且违反 TL-6.2-2（不得把
+        contact_region 当成完整分类）—— 会让下游以为"接触发生在指尖"
+        是被测出来的。正本 E-07 点名批评过这一处。
+        """
         s = adapter.extract_schema({
             "tactile": _frame(right_thumb_fz=10.0), "groups": groups})
-        assert s.contact_region == "digital"
-        assert s.contact_region in VALID_CONTACT_REGIONS
+        assert s.contact_region is None
 
     def test_centroid_in_finger_ordinal_space(self, adapter, groups):
+        """v3.0：Schema 里恒 null，序位坐标只进派生特征
+
+        finger_ordinal 是 0-1 无量纲，TL-5.2-2 要求 mm；从归一化坐标到
+        感测面毫米之间隔着「成像圆直径 vs 画布宽度」的比例，没有标定
+        换算不了（TL-5.2-7 允许置 null）。原来直接填进 contact_centroid
+        并声明 capabilities=True，违反 TL-7.1-3。
+        """
+        buf = []
         s = adapter.extract_schema({
-            "tactile": _frame(right_thumb_fz=10.0), "groups": groups})
+            "tactile": _frame(right_thumb_fz=10.0), "groups": groups},
+            _stats_out=buf)
+        assert s.contact_centroid is None
         # 只有右拇指受力 → 落在拇指列、右手行
-        assert s.contact_centroid[0] == pytest.approx(_FINGER_X["thumb"],
-                                                      abs=1e-4)
-        assert s.contact_centroid[1] == pytest.approx(_HAND_Y["right"],
-                                                      abs=1e-4)
+        assert buf[1]["centroid_finger_ordinal"] == pytest.approx(
+            [_FINGER_X["thumb"], _HAND_Y["right"]], abs=1e-4)
 
     def test_centroid_weights_by_force(self, adapter, groups):
         # thumb |F|=5，index |F|=13 → 加权偏向 index
-        s = adapter.extract_schema({
+        buf = []
+        adapter.extract_schema({
             "tactile": _frame(right_thumb_fx=3.0, right_thumb_fy=4.0,
                               right_index_fx=12.0, right_index_fy=5.0),
             "groups": groups,
-        })
+        }, _stats_out=buf)
         expect_x = (5 * _FINGER_X["thumb"] + 13 * _FINGER_X["index"]) / 18
-        assert s.contact_centroid[0] == pytest.approx(expect_x, abs=1e-4)
+        assert buf[1]["centroid_finger_ordinal"][0] == pytest.approx(
+            expect_x, abs=1e-4)
 
     def test_two_hands_weighted(self, adapter, groups):
-        s = adapter.extract_schema({
+        buf = []
+        adapter.extract_schema({
             "tactile": _frame(left_thumb_fz=10.0, right_thumb_fz=10.0),
             "groups": groups,
-        })
-        assert s.contact_centroid[1] == pytest.approx(0.5, abs=1e-4)
+        }, _stats_out=buf)
+        assert buf[1]["centroid_finger_ordinal"][1] == pytest.approx(
+            0.5, abs=1e-4)
 
     def test_validate_passes(self, adapter, groups):
         for tac in (_zero_frame(),
                     _frame(right_thumb_fz=10.0),
                     _frame(right_thumb_fz=10.0, right_index_fz=3.0)):
             s = adapter.extract_schema({"tactile": tac, "groups": groups})
-            ok, errors = s.validate()
+            # 必须传 capabilities：contact_centroid 声明 False 时，
+            # validate 豁免「contact=true 必须有质心」（TL-5.2-4 是 SHOULD，
+            # TL-5.2-7 要求换算不了就置 null）。不传会逼生产者把序位坐标
+            # 塞进一个单位是 mm 的字段。
+            ok, errors = s.validate(capabilities=adapter.get_capabilities())
             assert ok, errors
 
     def test_threshold_respected(self, adapter, groups):
@@ -459,16 +505,19 @@ class TestSlipAndDeformation:
         return _parse_tactile_names(_tactile_names())
 
     def test_slip_on_centroid_shift(self, adapter, groups):
+        buf = []
         s = adapter.extract_schema({
             "tactile": _frame(right_index_fz=10.0),
             "groups": groups,
             "prev_centroid": [_FINGER_X["thumb"], _HAND_Y["right"]],
             "prev_total": 10.0,
             "dt": 1 / 30,
-        })
+        }, _stats_out=buf)
         assert s.slip_event is True
-        assert s.slip_velocity is not None
-        assert s.slip_velocity[0] > 0
+        # v3.0：序位空间/秒不是 mm/s（TL-5.7-1），质心序位位移也不是
+        # 「物体相对传感器表面的运动」（TL-5.7-3）。Schema 里恒 null。
+        assert s.slip_velocity is None
+        assert buf[1]["slip_velocity_finger_ordinal"][0] > 0
 
     def test_no_slip_when_stable(self, adapter, groups):
         c = [_FINGER_X["thumb"], _HAND_Y["right"]]
@@ -488,6 +537,8 @@ class TestSlipAndDeformation:
         assert s.object_deformation is None
 
     def test_deformation_from_video_area(self, adapter, groups):
+        """v3.0：弹性体形变不是物体形变（TL-6.4-1），Schema 里恒 null"""
+        buf = []
         s = adapter.extract_schema({
             "tactile": _frame(right_thumb_fz=10.0),
             "groups": groups,
@@ -495,8 +546,10 @@ class TestSlipAndDeformation:
                 ("right", "thumb"): {"area": 0.42, "rms": 30.0},
                 ("right", "index"): {"area": 0.10, "rms": 5.0},
             },
-        })
-        assert s.object_deformation == pytest.approx(0.42, abs=1e-6)
+        }, _stats_out=buf)
+        assert s.object_deformation is None
+        assert buf[1]["elastomer_deformation_area_ratio"] == pytest.approx(
+            0.42, abs=1e-6)
 
     def test_video_does_not_lift_level_to_l4(self, adapter, groups):
         """有视频也只到 L3：texture_class 判不出来、temperature 没有传感器"""
@@ -547,8 +600,9 @@ class TestLoad:
 
     def test_all_frames_validate(self, adapter, dataset_multi):
         data = adapter.load(str(dataset_multi), episode_index=0)
+        caps = adapter.get_capabilities()
         for f in data.frames:
-            ok, errors = f.schema_v2.validate()
+            ok, errors = f.schema_v2.validate(capabilities=caps)
             assert ok, errors
 
     def test_episode_index_selects(self, adapter, dataset_multi):
@@ -603,11 +657,24 @@ class TestCapabilities:
 
     def test_supported_declared(self, adapter):
         caps = adapter.get_capabilities()
-        for k in ("contact", "contact_centroid", "contact_region",
-                  "force_magnitude", "force_vector", "torque_vector",
-                  "slip_event", "slip_velocity", "manipulation_phase",
-                  "object_deformation", "confidence"):
+        for k in ("contact", "force_magnitude", "force_vector",
+                  "torque_vector", "slip_event", "manipulation_phase",
+                  "confidence"):
             assert caps[k] is True
+
+    def test_semantics_mismatch_declared_unsupported(self, adapter):
+        """v3.0：三个字段语义不符，必须声明 False（TL-7.1-3）
+
+        能力声明断言的是「能产出符合字段语义定义的值」，不是「能算出一个
+        数」。原来三个都是 True 但产出的是序位空间/力变化率/弹性体形变。
+        """
+        caps = adapter.get_capabilities()
+        for k in ("contact_centroid", "slip_velocity",
+                  "object_deformation"):
+            assert caps[k] is False, k
+        # v3.0：contact_region 降为 False —— 原来写死 "digital"，是结构
+        # 事实不是测量（TL-6.2-2 / 正本 E-07）
+        assert caps["contact_region"] is False
 
     def test_default_level_is_l3(self, adapter):
         assert adapter.default_compliance_level == "L3"
@@ -646,10 +713,15 @@ class TestCoverage:
                   "confidence"):
             assert filled[k] == n, k
         # 有接触的帧才有
-        for k in ("contact_centroid", "contact_region", "force_magnitude",
-                  "force_vector", "torque_vector"):
+        for k in ("force_magnitude", "force_vector", "torque_vector"):
             assert filled[k] == 1, k
         # 数据集没有的，必须老实空着
         assert filled["texture_class"] == 0
         assert filled["temperature"] == 0
-        assert filled["object_deformation"] == 0   # 没有视频
+        # v3.0：语义不符的三个一律不填
+        # （TL-5.2-7 / TL-5.7-1 / TL-6.4-1）
+        assert filled["contact_centroid"] == 0
+        assert filled["slip_velocity"] == 0
+        assert filled["object_deformation"] == 0
+        # v3.0：contact_region 不再填 —— 写死 "digital" 是结构事实不是测量
+        assert filled["contact_region"] == 0

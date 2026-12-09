@@ -23,7 +23,7 @@ import pytest
 
 from tlabel.adapters.base import DataAdapterBase
 from tlabel.core.registry import get_adapter, list_builtin_adapters
-from tlabel.core.schema import VALID_CONTACT_REGIONS, TLabelSchemaV2
+from tlabel.core.schema import TLabelSchemaV2
 
 pq = pytest.importorskip("pyarrow.parquet")
 pa = pytest.importorskip("pyarrow")
@@ -220,6 +220,29 @@ class TestGridRegion:
 # =============================================================================
 
 class TestExtractSchema:
+    def test_contact_but_centroid_still_null(self, grabette_adapter):
+        """v3.0（TL-5.2-7）：有接触也不填 contact_centroid。
+
+        V3 要求 mm 且必须引用 dimension=2 坐标系。Grabette 的 taxel 物理间距
+        没有公开资料 —— 数据集 card 和厂商文档都没给 —— 归一化坐标换算不了
+        mm。换算不了就置 null，这是标准明文要求的，不是功能缺失。
+
+        归一化坐标不能丢：它仍然写在 raw_sensor_values 里，判滑移、算九宫格
+        位置都靠它。丢掉才是真的功能倒退。
+        """
+        s = grabette_adapter.extract_schema({
+            "grid_1": _grid((6, 6), peak_at=(2, 1), peak_val=500),
+            "grid_2": _grid((4, 8), peak_at=(1, 2), peak_val=800),
+        })
+        assert s.contact is True
+        assert s.contact_centroid is None, "归一化坐标不能进单位是 mm 的字段"
+        norm = s.raw_sensor_values["contact_centroid_normalized"]
+        assert len(norm) == 2
+        assert all(0.0 <= v <= 1.0 for v in norm), "归一化坐标应落在 [0,1]"
+        # 单位说明必须写明，否则下游会把 [0.25, 0.36] 读成毫米
+        assert "NOT millimetres" in s.raw_sensor_values[
+            "contact_centroid_normalized_note"]
+
     def test_no_contact_returns_early(self, grabette_adapter):
         s = grabette_adapter.extract_schema({
             "grid_1": _grid((6, 6)),
@@ -232,18 +255,20 @@ class TestExtractSchema:
         # 无接触帧没有 force_magnitude，不能声明 L2
         assert s.compliance_level == "L1"
 
-    def test_contact_region_is_schema_enum(self, grabette_adapter):
-        """contact_region 必须是 Schema 枚举值，不能拿九宫格名字冒充
+    def test_contact_region_is_null(self, grabette_adapter):
+        """v3.0：恒 None。九宫格位置也不能冒充 contact_region。
 
-        单指尖传感器整个感应面都是指腹，所以固定 palmar；阵列内部位置
-        另存 sensor_specific["grid_region"]。
+        原来写死 "palmar"，理由是"整个感应面都是指腹"。但那是传感器的
+        **结构事实**，不是这一帧测出来的结果 —— 恒真、无信息量，且违反
+        TL-6.2-2（不得当成完整分类）。正本 E-07 点名批评过。
+
+        阵列内部位置仍在 sensor_specific["grid_region"]，那才是真测量。
         """
         s = grabette_adapter.extract_schema({
             "grid_1": _grid((6, 6), peak_at=(2, 1), peak_val=500),
             "grid_2": _grid((4, 8), peak_at=(1, 2), peak_val=800),
         })
-        assert s.contact_region == "palmar"
-        assert s.contact_region in VALID_CONTACT_REGIONS
+        assert s.contact_region is None
 
     def test_extracted_schema_passes_validate(self, grabette_adapter):
         """extract_schema 的输出要能过 Schema 自身的校验（含枚举检查）"""
@@ -254,8 +279,10 @@ class TestExtractSchema:
             "prev_total": 1300.0,
             "dt": 0.02,
         })
-        ok, errors = s.validate()
-        assert ok is True
+        # v3.0：传 capabilities —— contact_centroid / slip_velocity 声明 False
+        # 后，旧的无条件检查会误报
+        ok, errors = s.validate(grabette_adapter.get_capabilities())
+        assert ok is True, errors
         assert errors == []
 
     def test_contact_pressure_integral_goes_to_raw_values(self, grabette_adapter):
@@ -318,8 +345,10 @@ class TestExtractSchema:
             "dt": 0.02,
         })
         assert s.slip_event is True
-        assert s.slip_velocity is not None
-        assert len(s.slip_velocity) == 2
+        # v3.0（TL-5.7-1）：slip_velocity 单位是 mm/s，taxel 间距未知换算不了
+        # → 恒 None。归一化值在 raw_sensor_values，不冒充 mm/s。
+        assert s.slip_velocity is None
+        assert len(s.raw_sensor_values["slip_velocity_normalized"]) == 2
 
     def test_no_slip_on_stable_pressure(self, grabette_adapter):
         # 该帧合并质心约 (0.2528, 0.3590)：g1 峰在 (2,1)→(0.2,0.4)，
@@ -417,7 +446,9 @@ class TestLoad:
             assert s.compliance_level == "L1"
             assert s.force_magnitude is None
             assert s.object_deformation is None
-            ok, errors = s.validate()
+            # v3.0：必须传 capabilities —— 新的豁免规则是「声明 False 的维度
+            # 不要求有值」，不传就退化成旧的无条件检查。
+            ok, errors = s.validate(grabette_adapter.get_capabilities())
             assert ok, errors
 
     def test_raw_grids_preserved(self, grabette_adapter, dataset):
@@ -443,7 +474,8 @@ class TestLoad:
         assert data.frames[0].sensor_specific["grid_region"] is None
         # frames[1] 合并质心约 (0.2528, 0.3590) → x 偏左、y 居中
         assert data.frames[1].sensor_specific["grid_region"] == "middle_left"
-        assert data.frames[1].schema_v2.contact_region == "palmar"
+        # v3.0：contact_region 不再填（结构事实 ≠ 测量，见 test_contact_region_is_null）
+        assert data.frames[1].schema_v2.contact_region is None
 
     def test_manipulation_phase_progression(self, grabette_adapter, dataset):
         data = grabette_adapter.load(str(dataset))
@@ -502,10 +534,15 @@ class TestIterFrames:
 class TestCapabilities:
     def test_true_capabilities(self, grabette_adapter):
         caps = grabette_adapter.get_capabilities()
-        for k in ("contact", "contact_centroid", "contact_region",
-                  "slip_event", "slip_velocity",
+        for k in ("contact", "slip_event",
                   "manipulation_phase", "confidence"):
             assert caps[k] is True, k
+        # v3.0：contact_region 降为 False —— 原来写死 "palmar"，是结构事实
+        assert caps["contact_region"] is False
+        # v3.0（TL-5.2-7 / TL-5.7-1）：两个都要 mm / mm/s，taxel 间距未公开
+        # → 换算不了 → 能力声明 False，字段恒 None
+        assert caps["contact_centroid"] is False
+        assert caps["slip_velocity"] is False
 
     def test_false_capabilities(self, grabette_adapter):
         """P9/T0-11：force_magnitude / object_deformation 降为 False。"""
@@ -543,8 +580,10 @@ class TestExport:
         out = tmp_path / "out.json"
         data.export(str(out))
         payload = json.loads(out.read_text(encoding="utf-8"))
-        assert payload["format"] == "tlabel_schema_v2"
+        # v3.0：默认出口是 V3 规范结构，不再有 V2 的 format 标记。
+        assert payload["spec_version"].startswith("3")
         assert len(payload["frames"]) == 4
         for f in payload["frames"]:
-            sv = f["schema_v2"]
-            assert sv["compliance_level"] == "L1"
+            # compliance_level 在 v3.0 是弃用字段（TL-6.5），原生 V3 数据
+            # 不得有非 null 值。桥接时丢弃是对的，不是丢数据。
+            assert f.get("compliance_level") is None

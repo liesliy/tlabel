@@ -105,6 +105,83 @@ class UniVTACAdapter(BaseAdapter):
     def supported_extensions(self) -> list:
         return [".hdf5", ".h5"]
 
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: UniVTAC 是仿真平台：depth 来自渲染、marker 是仿真贴图，没有真实
+    #: 传感器通道。四个字段全部是派生量。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["depth"],
+            "method_id": "univtac_depth_median_ratio_threshold",
+            "method_params": {
+                "baseline": "median_of_depth_frame",
+                "deviation_ratio": 0.05,
+                "contact_pixel_ratio": 0.01,
+            },
+        },
+        # contact_centroid 的**已知单位缺口**：_compute_centroid 返回的是
+        # **像素坐标**（0..width, 0..height），这里直接当 mm 填。像素到毫米
+        # 需要深度相机内参和深度值，仿真里能拿到但本适配器没取。TL-5.2-2
+        # 要求 mm，所以故意**不声明 2D 坐标系**——声明了会让像素坐标看起来
+        # 合规，比报错更坏。桥接后 FRAME_NOT_DECLARED 会把它拦在 structural。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["marker"],
+            "method_id": "univtac_marker_slip_detection",
+            "method_params": {"input": "simulated_marker_positions"},
+        },
+        # slip_velocity = optical flow 的二维像素位移率。**不进 Schema**：
+        # TL-5.7-1 要求 mm/s，像素到毫米要深度相机内参和深度值，本适配器
+        # 没取。值留在 sensor_specific.slip_velocity_pixel_per_frame。
+    }
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    #
+    # 这里的单位问题最典型：UniVTAC 给的是 depth 图和 marker 位移，**没有**
+    # depth→牛顿的标定系数。所以 `force_estimate_dimensionless` 的单位只能是
+    # "1"，`deformation_image_rms` 也只能是 "1"。写成 N 会让下游直接拿它
+    # 做力控——这是本适配器在 v3.0 把 force_magnitude 撤成 null 的同一个原因。
+    SENSOR_SPECIFIC_META = {
+        "force_estimate_dimensionless": {"unit": "1",
+                "definition": "由 depth 变化量换算的力估计，无量纲；数据集未提供"
+                              "depth→牛顿的标定系数，不能当牛顿值用",
+                "method_id": "univtac_depth_delta_force_estimate"},
+        "force_estimate_unit": {"unit": "1",
+                "definition": "上一键的单位口径说明（说明性字符串，不是测量值）",
+                "method_id": "univtac_unit_annotation"},
+        "deformation_image_rms": {"unit": "1",
+                "definition": "形变图像的强度均方根，无量纲",
+                "method_id": "univtac_deformation_image_rms"},
+        "deformation_image_rms_unit": {"unit": "1",
+                "definition": "上一键的单位口径说明（说明性字符串，不是测量值）",
+                "method_id": "univtac_unit_annotation"},
+        "deformation_magnitude_peak": {"unit": "1",
+                "definition": "形变图像的峰值强度，无量纲",
+                "method_id": "univtac_deformation_peak"},
+        "centroid_y": {"unit": "1",
+                "definition": "接触质心在图像 y 方向的分量，像素坐标，未标定",
+                "method_id": "univtac_centroid_y_pixel"},
+        "pose": {"unit": "1",
+                "definition": "该触觉传感器在数据集中的位姿原始值"
+                              "（tactile/{side}/pose），维度与单位由数据集定义",
+                "method_id": "univtac_sensor_pose_raw"},
+        "ee_pose": {"unit": "1",
+                "definition": "末端执行器位姿原始值（embodiment/ee），"
+                              "维度与单位由数据集定义",
+                "method_id": "univtac_ee_pose_raw"},
+        "joint_states": {"unit": "1",
+                "definition": "关节状态原始值（embodiment/joint），"
+                              "维度与单位由数据集定义",
+                "method_id": "univtac_joint_states_raw"},
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        return self.SENSOR_SPECIFIC_META
+
     def get_capabilities(self) -> Dict[str, bool]:
         """13 个合法能力键（Schema V2，规范 S-7.4-1）。
 
@@ -115,16 +192,27 @@ class UniVTACAdapter(BaseAdapter):
         """
         return {
             "contact": True,
-            "contact_centroid": True,
+            # V3 的 contact_centroid 单位是 mm（TL-5.2-2）。_compute_centroid
+            # 返回的是像素坐标（0..width, 0..height），像素到毫米要深度相机
+            # 内参和深度值，本适配器没取。像素坐标保留在
+            # sensor_specific.contact_centroid_pixel_2d。
+            "contact_centroid": False,
             "contact_region": False,
-            "force_magnitude": True,  # 由 depth delta 估算，非标定牛顿值
-            "force_vector": True,  # 条件：shear 信息足够时合成 [Fx,Fy,Fz]
+            # v3.0：False。depth delta 估算无量纲，不是牛顿值（TL-5.3）
+            "force_magnitude": False,
+            # v3.0：False。原实现是合成向量，不是测量的三维力（TL-5.4）
+            "force_vector": False,
             "torque_vector": False,
             "slip_event": True,
-            "slip_velocity": True,  # 条件：有 optical flow 时换算
+            # V3 的 slip_velocity 单位是 mm/s（TL-5.7-1）。optical flow 给的是
+            # 像素/帧，像素到毫米要深度相机内参，本适配器没取。像素位移率
+            # 保留在 sensor_specific.slip_velocity_pixel_per_frame。
+            "slip_velocity": False,
             "manipulation_phase": True,  # 数据集 atom/tag 真值标签映射
             "texture_class": False,
-            "object_deformation": True,  # 由 deformation_magnitude 映射
+            # v3.0：False。deformation_magnitude 是图像 RMS（无量纲），
+            # object_deformation 单位是 mm
+            "object_deformation": False,
             "temperature": False,
             "confidence": True,
         }
@@ -143,7 +231,9 @@ class UniVTACAdapter(BaseAdapter):
             }
         }
 
-    def extract_schema(self, raw_frame_data: Union[TLabelFrame, Dict]) -> TLabelSchemaV2:
+    def extract_schema(self, raw_frame_data: Union[TLabelFrame, Dict],
+                       out_extras: Optional[Dict[str, Any]] = None
+                       ) -> TLabelSchemaV2:
         """将原始数据帧转换为 TLabel Schema V2 (14维结构化)
 
         UniVTAC适配器策略:
@@ -182,51 +272,64 @@ class UniVTACAdapter(BaseAdapter):
 
         # --- UniVTAC特有增强 ---
 
-        # 1. contact_centroid: UniVTAC有centroid_x和centroid_y（通过_compute_centroid计算）
+        # 1. contact_centroid：核心字段强制 null，像素坐标进 out_extras。
+        #
+        # `_compute_centroid` 返回的是**像素坐标**（0..width, 0..height）。
+        # 像素到毫米要深度相机内参和深度值，仿真里能拿到但本适配器没取。
+        # V3 要求 mm（TL-5.2-2）。capability 已声明 False。
+        #
+        # `from_tlabel_v1` 会把 centroid_x 自动映射成 contact_centroid[0]，
+        # 所以这里必须显式清回 None——否则就是 capability=False 却有值。
+        #
+        # 缺 x 或 y 都不是合法点，不兜底 0.0（P9 同型问题）。
+        schema.contact_centroid = None
         centroid_x = v2_dict.get("centroid_x")
         centroid_y = sensor_specific.get("centroid_y")
-        # contact_centroid 是二维点：缺 x 或 y 都不是合法点。
-        # 早前在 y 缺失时兜底 0.0，等于把「算不出」说成「质心在第 0 行」（P9 同型）。
-        if centroid_x is not None and centroid_y is not None and schema.contact:
-            schema.contact_centroid = [float(centroid_x), float(centroid_y)]
+        if (centroid_x is not None and centroid_y is not None
+                and schema.contact and out_extras is not None):
+            out_extras["contact_centroid_pixel_2d"] = [
+                float(centroid_x), float(centroid_y)]
+            out_extras["contact_centroid_pixel_2d_unit"] = (
+                "pixel (image coords, uncalibrated)")
 
-        # 2. force_magnitude: 从depth delta估算（已在_compute_force_direction中计算）
-        fm = v2_dict.get("force_magnitude")
-        if fm is not None and fm > 0:
-            schema.force_magnitude = float(fm)
+        # 2. force_magnitude: v3.0 起置 None。
+        #
+        #    这个值是 `depth delta` 的换算结果，**无量纲** —— 数据集没有提供
+        #    depth 到牛顿的标定系数。V3 的 normal_force 单位是 N（TL-5.3），
+        #    把无量纲数填进去，下游会把它当牛顿值用，而单位从字段名无法看出。
+        #    原值仍在 tlabel_v2["force_magnitude"]，也留在 sensor_specific。
+        schema.force_magnitude = None
 
-        # 3. force_vector: 从force_magnitude + shear_field_direction合成
-        #    UniVTAC有marker位移可以计算shear方向
-        shear_mag = v2_dict.get("shear_field_magnitude", 0.0)
-        shear_dir_deg = v2_dict.get("shear_field_direction", 0.0)
+        # 3. force_vector: v3.0 起置 None。
+        #
+        #    原实现从 `force_magnitude + shear_field_direction` **合成**
+        #    [Fx, Fy, Fz]，然后把 compliance_level 提到 L3 —— 等于宣称
+        #    「我有标定三维力」。但三个分量没有一个是测出来的：fz 是
+        #    depth delta 估算的无量纲数，fx/fy 是 shear magnitude 乘三角函数。
+        #    TL-5.4 要求 force_vector 是测量的三维力。合成向量不是测量。
+        schema.force_vector = None
+        schema.compliance_level = self.default_compliance_level
 
-        if schema.force_magnitude is not None and shear_mag > 1e-6:
-            # 从法向力 + 剪切力合成3D力矢量
-            shear_dir_rad = math.radians(shear_dir_deg)
-            # 剪切力从shear_field_magnitude估算
-            shear_force = float(shear_mag)
-            fx = shear_force * math.cos(shear_dir_rad)
-            fy = shear_force * math.sin(shear_dir_rad)
-            fz = float(schema.force_magnitude)
-            schema.force_vector = [round(fx, 4), round(fy, 4), round(fz, 4)]
-            schema.compliance_level = "L3"
-        else:
-            schema.force_vector = None
-            schema.compliance_level = self.default_compliance_level
+        # 4. object_deformation: v3.0 起置 None。
+        #    deformation_magnitude 是图像强度 RMS（无量纲），而
+        #    object_deformation 的单位是 mm、语义是「物体被压下去多少」。
+        schema.object_deformation = None
 
-        # 4. object_deformation: 从deformation_magnitude提取
-        deform = v2_dict.get("deformation_magnitude")
-        if deform is not None and deform > 0:
-            schema.object_deformation = float(deform)
-
-        # 5. slip_velocity: 从marker optical_flow提取
+        # 5. slip_velocity：核心字段留 null，像素位移率进 out_extras。
+        #
+        # optical_flow_magnitude 是**像素/帧**。像素到毫米要深度相机内参和
+        # 深度值，本适配器没取。TL-5.7-1 要求 mm/s。
         if schema.slip_event:
             of_mag = v2_dict.get("optical_flow_magnitude", 0.0)
             of_dir = v2_dict.get("optical_flow_direction", 0.0)
-            if of_mag > 1e-6:
+            if of_mag > 1e-6 and out_extras is not None:
                 of_rad = math.radians(of_dir)
-                schema.slip_velocity = [round(of_mag * math.cos(of_rad), 4),
-                                        round(of_mag * math.sin(of_rad), 4)]
+                out_extras["slip_velocity_pixel_per_frame"] = [
+                    round(of_mag * math.cos(of_rad), 4),
+                    round(of_mag * math.sin(of_rad), 4),
+                ]
+                out_extras["slip_velocity_pixel_per_frame_unit"] = (
+                    "pixel/frame (uncalibrated optical flow, not mm/s)")
 
         return schema
 
@@ -326,6 +429,10 @@ class UniVTACAdapter(BaseAdapter):
             sensor_info=sensor_info,
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
+            field_provenance=self.get_field_provenance(),
+            # v3.0：sensor_specific 元数据随数据走，桥接层按它把裸值
+            # 包装成 TL-9.5-3 要求的五键结构。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )
 
     # ======================== 帧转换 ========================
@@ -356,6 +463,17 @@ class UniVTACAdapter(BaseAdapter):
 
         # sensor_specific: 额外信息
         sensor_specific = {}
+        # v3.0：force_magnitude 与 object_deformation 已从标准字段撤下
+        # （无量纲估算 / 图像 RMS），原值留在这里，标明它是什么。
+        if tlabel_v2.get('force_magnitude') is not None:
+            sensor_specific['force_estimate_dimensionless'] = round(
+                float(tlabel_v2['force_magnitude']), 4)
+            sensor_specific['force_estimate_unit'] = (
+                'arbitrary (depth-delta derived), not newtons')
+        if tlabel_v2.get('deformation_magnitude') is not None:
+            sensor_specific['deformation_image_rms'] = round(
+                float(tlabel_v2['deformation_magnitude']), 4)
+            sensor_specific['deformation_image_rms_unit'] = '1 (image intensity RMS)'
         if pose:
             sensor_specific['pose'] = pose
         if extras.get('deformation_magnitude_peak') is not None:
@@ -363,11 +481,20 @@ class UniVTACAdapter(BaseAdapter):
         if extras.get('centroid_y') is not None:
             sensor_specific['centroid_y'] = extras['centroid_y']
         if f'actor' in f:
-            # 物体位姿
+            # 物体位姿。键名带物体名，所以直接在产出处写成结构化条目——
+            # 动态键无法在 SENSOR_SPECIFIC_META 里预先声明（TL-9.5-3 要求
+            # 五键齐全，桥接层对没声明的裸值只能原样带过并报错）。
             for obj_name in f['actor'].keys():
                 if f'actor/{obj_name}' in f:
                     obj_pose = f[f'actor/{obj_name}'][t]
-                    sensor_specific[f'actor_{obj_name}'] = [float(v) for v in obj_pose]
+                    sensor_specific[f'actor_{obj_name}'] = {
+                        "value": [float(v) for v in obj_pose],
+                        "unit": "1",
+                        "definition": f"被操作物体 {obj_name} 的位姿原始值，"
+                                      f"维度与单位由数据集定义",
+                        "method_id": "univtac_actor_pose_raw",
+                        "namespace": "univtac",
+                    }
                     break  # 只取第一个物体的位姿
 
         # 末端执行器
@@ -383,7 +510,10 @@ class UniVTACAdapter(BaseAdapter):
             timestamp_s=timestamp,
             # 走 extract_schema 而不是裸 from_tlabel_v1：后者会丢掉
             # shear 合成 force_vector、slip_velocity 和 compliance_level 增强。
-            schema_v2=self.extract_schema(self._v2_for_schema(tlabel_v2, extras)),
+            schema_v2=self.extract_schema(
+                self._v2_for_schema(tlabel_v2, extras),
+                out_extras=sensor_specific,
+            ),
             manipulation_phase=phase,
             confidence=confidence,
             sensor_specific=sensor_specific if sensor_specific else None,

@@ -65,45 +65,65 @@ data.review()
 ### 方式一：使用面板导出按钮（推荐）
 
 在交互面板底部，有三个醒目的导出按钮：
-- **💾 导出 JSON**（粉红色主按钮）：完整 TLabel Format v2
-- **📊 导出 CSV**（粉色边框按钮）：扁平表格格式
-- **🔬 导出 HDF5**（灰色边框按钮）：科研标准格式（需 Python API）
+- **💾 导出 V3 JSON**（粉红色主按钮）：完整的 TLabel v3.0 规范结构。
+  CSV / HDF5 两个按钮在 v3.0 已移除（产的是 V2 扁平结构）
 
 直接点击对应按钮即可下载！
 
 ### 方式二：使用 Python 代码
 
 ```python
-# 导出为 JSON
+# 导出为 TLabel v3.0 规范结构 JSON（唯一出口）
 data.export("paxini_annotated.json")
 
-# 导出为 CSV
-data.export("paxini_annotated.csv")
-
-# 导出为 HDF5
-data.export("paxini_annotated.hdf5")
+# 带上来源声明，否则每个非 null 核心字段都会报 VALUE_WITHOUT_PROVENANCE
+data.export(
+    "paxini_annotated.json",
+    provenance={"type": "direct_measurement",
+                "sensor_or_channel_id": "paxini_gen3/taxel_array"},
+)
 ```
 
-> 💡 **提示**：HDF5 格式由于浏览器限制，需要通过 Python API 导出。JSON 和 CSV 可以直接在面板中点击下载。
+> 💡 **提示**：V2 的 CSV / HDF5 出口在 v3.0 已移除。扁平载体（TL-10.6）需要
+> 按 V3 的 8 个核心字段重新设计列，等这条设计落地再加回来。现在请用 JSON。
 
-JSON 输出示例（注意 capabilities 中光学相关字段为 false）：
+JSON 输出示例（`capabilities` 里光学相关字段是 `false`——阵列式传感器没有
+视觉通道，声明 `false` 之后每帧都会带 `"unsupported"`）：
+
 ```json
 {
-  "schema_version": "0.4.0",
-  "sensor_info": {
-    "type": "distributed_taxel_array",
-    "model": "PXCap",
-    "manufacturer": "paxini"
-  },
+  "spec_version": "3.0.0",
+  "time_base": "dataset_start",
   "capabilities": {
     "contact": true,
-    "force_magnitude": true,
+    "contact_centroid": true,
+    "normal_force": true,
+    "force_vector": true,
     "slip_event": true,
-    "optical_flow_magnitude": false,
-    "shear_field_magnitude": false,
-    ...
+    "temperature": false
   },
-  "episodes": [...]
+  "provenance": {
+    "device": {
+      "type": "distributed_taxel_array",
+      "model": "GEN3",
+      "manufacturer": "paxini"
+    },
+    "type": "direct_measurement",
+    "sensor_or_channel_id": "paxini_gen3/taxel_array"
+  },
+  "frames": [
+    {
+      "timestamp_s": 0.0,
+      "contact": false,
+      "normal_force": null,
+      "slip_event": false,
+      "temperature": null,
+      "field_status": {
+        "normal_force": "not_acquired",
+        "temperature": "unsupported"
+      }
+    }
+  ]
 }
 ```
 

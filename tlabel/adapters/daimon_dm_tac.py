@@ -72,13 +72,20 @@ class DaimonDmTacAdapter(SensorAdapterBase):
         """
         return {
             "contact": True,
-            "contact_centroid": True,
+            # V3 的 contact_centroid 单位是 mm（TL-5.2-2）。形变图的像素/
+            # 归一化坐标转不了 mm——数据集没给成像视场的物理尺寸。
+            # 归一化值保留在 sensor_specific.contact_centroid_normalized_2d。
+            "contact_centroid": False,
             "contact_region": False,
             "force_magnitude": False,  # P9/T0-10：形变灰度图 × 100 不是力，无标定数据
             "force_vector": False,
             "torque_vector": False,
             "slip_event": True,
-            "slip_velocity": True,  # 由 shear 通道换算
+            # v3.0：False。此前注释写「由 shear 通道换算」，但 extract_schema
+            # 里 slip_velocity 恒为 None（shear 只有单通道幅值，估不出速度
+            # 向量需要的大小+方向）。声明能力却不产出值，是能力声明与实际
+            # 不符——宁可声明不支持。
+            "slip_velocity": False,
             "manipulation_phase": False,  # load 写死 "idle" 哨兵，不做阶段推断
             "texture_class": False,
             # v0.26（V3.0 对齐）：形变灰度值不是毫米，不再声明形变能力。
@@ -99,7 +106,59 @@ class DaimonDmTacAdapter(SensorAdapterBase):
             "connection_status": "connected" if self._connected else "disconnected",
         }
 
-    def extract_schema(self, raw_frame_data) -> "TLabelSchemaV2":
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: DM-Tac 是单目视觉触觉：三路图（deformation / shear / depth）都是图像，
+    #: 所有核心字段都是从图像统计量派生的，没有一个是传感器直读的物理量。
+    #: 力相关字段恒 None（形变灰度 × 魔数不是牛顿值，P9/T0-10），不写条目。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact = 形变图最大灰度 > 0.1。阈值作用在归一化到 [0,1] 的灰度上，
+        # 不是物理位移——复现时必须知道输入量纲，否则用 0.1mm 去比会全错。
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["deformation_map"],
+            "method_id": "daimon_dm_tac_deformation_max_threshold",
+            "method_params": {"threshold": 0.1, "input_scale": "normalized_0_1"},
+        },
+        # contact_centroid = 形变图 > 0.05 的二值掩码里所有像素坐标的均值。
+        # 是**几何质心**（geometric），不是压力加权——掩码已经把幅值信息
+        # 丢成 0/1 了，加权也用不上。
+        #
+        # 注意产出的是归一化 [0,1]² 坐标，V3 的 contact_centroid 单位是 mm
+        # （TL-5.2-2）。没有物理尺寸转不了 mm，本适配器暂时保留归一化值，
+        # 桥接后会被 FRAME_NOT_DECLARED 拦下——这是正确行为，不是 bug。
+        # slip_event = shear 图统计量 > 0.15。shear_mag 是
+        # sqrt(mean² + var)，量纲仍是归一化灰度，不是 mm/s。TL-5.6-1 强制
+        # 滑移判定不能是 direct_measurement——滑移不是可直接观测的物理量。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["shear_map"],
+            "method_id": "daimon_dm_tac_shear_rms_threshold",
+            "method_params": {"threshold": 0.15, "statistic": "sqrt_mean_sq_plus_var"},
+        },
+    }
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """三个字段的来源。力/形变/温度恒 None，不写条目。"""
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    SENSOR_SPECIFIC_META = {
+        "contact_centroid_normalized_2d": {"unit": "1",
+                "definition": "触觉图像上接触区域形心的归一化二维坐标 [0,1]²，"
+                              "按图像宽高归一化，不是 mm",
+                "method_id": "daimon_dm_tac_image_centroid_normalized"},
+        "contact_centroid_normalized_2d_unit": {"unit": "1",
+                "definition": "上一键的坐标口径说明（说明性字符串，不是测量值）",
+                "method_id": "daimon_dm_tac_unit_annotation"},
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        return self.SENSOR_SPECIFIC_META
+
+    def extract_schema(self, raw_frame_data,
+                       sensor_specific: Optional[Dict[str, Any]] = None
+                       ) -> "TLabelSchemaV2":
         """从 DM-Tac 三路场数据提取 Schema V2 格式
 
         将 deformation / shear / depth 三路视觉触觉数据映射为
@@ -170,18 +229,22 @@ class DaimonDmTacAdapter(SensorAdapterBase):
             # P9/T0-10：删掉 force_mag = deformation_mag * 100 的"经验映射"。
             # 形变灰度图统计量乘一个无标定系数的魔数不是牛顿值。
 
-            # 形心 (归一化到 [0, 1])
+            # 形心：核心字段留 null，归一化坐标进 sensor_specific。
+            #
+            # 算出来的是形变图 > 0.05 二值掩码的几何质心，但坐标归一化到
+            # [0,1]²。V3 要求 mm（TL-5.2-2），没有成像视场的物理尺寸转不了。
+            # capability 已声明 False。
+            contact_centroid = None
             if contact and contact_area > 0.01:
                 ys, xs = np.where(deform_gray > 0.05)
-                if len(xs) > 0:
+                if len(xs) > 0 and sensor_specific is not None:
                     h, w = deform_gray.shape
-                    centroid_x = float(xs.mean() / w)
-                    centroid_y = float(ys.mean() / h)
-                    contact_centroid = [round(centroid_x, 4), round(centroid_y, 4)]
-                else:
-                    contact_centroid = None
-            else:
-                contact_centroid = None
+                    sensor_specific["contact_centroid_normalized_2d"] = [
+                        round(float(xs.mean() / w), 4),
+                        round(float(ys.mean() / h), 4),
+                    ]
+                    sensor_specific["contact_centroid_normalized_2d_unit"] = (
+                        "1 (normalized image coords, x=col y=row)")
 
             confidence = 0.8 if contact else 0.95
         else:
@@ -205,7 +268,11 @@ class DaimonDmTacAdapter(SensorAdapterBase):
         schema = TLabelSchemaV2(
             contact=contact,
             contact_centroid=contact_centroid,
-            contact_region="palmar" if contact else None,
+            # v3.0：置 None。此前写死 "palmar"，但能力声明里 contact_region
+            # 已经是 False —— 声明「不产出」却仍然填了值，是另一个方向的
+            # 不一致（校验器查不出「声明 False 但有值」）。而且 "palmar"
+            # 是硬编码单值，不是测量结果。
+            contact_region=None,
             # P9/T0-10：形变灰度图 × 100 不是力，恒为 None
             force_magnitude=None,
             force_vector=None,       # DM-Tac 单目无法直接得到3D力矢量
@@ -388,12 +455,12 @@ class DaimonDmTacAdapter(SensorAdapterBase):
                 "contact_transition": round(contact_trans, 4),
             }
 
-            schema_v2 = self.extract_schema(frame)
             _ss = {
                 "device_id": self._device_id,
                 "frame_shape": list(frame.shape),
                 "source": "dm_tac_realtime",
             }
+            schema_v2 = self.extract_schema(frame, sensor_specific=_ss)
             # v0.26（V3.0 对齐）：无量纲形变量搬进 sensor_specific，带单位与方法标识。
             _rms = (schema_v2.raw_sensor_values or {}).get("deformation_magnitude")
             if _rms is not None:
@@ -533,11 +600,11 @@ class DaimonDmTacAdapter(SensorAdapterBase):
                     "contact_transition": round(contact_trans, 4),
                 }
 
-                schema_v2 = self.extract_schema(frame)
                 _ss = {
                     "source": str(device_source),
                     "frame_shape": list(frame.shape),
                 }
+                schema_v2 = self.extract_schema(frame, sensor_specific=_ss)
                 # v0.26（V3.0 对齐）：无量纲形变量搬进 sensor_specific。
                 _rms = (schema_v2.raw_sensor_values or {}).get("deformation_magnitude")
                 if _rms is not None:
@@ -588,4 +655,9 @@ class DaimonDmTacAdapter(SensorAdapterBase):
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
             sensor_id="daimon_dm_tac",
+            # v3.0：来源声明随数据走，桥接层自动读取
+            field_provenance=self.get_field_provenance(),
+            # v3.0：sensor_specific 元数据随数据走，桥接层按它把裸值
+            # 包装成 TL-9.5-3 要求的五键结构。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )

@@ -84,7 +84,7 @@ class TestRegistry:
         with tempfile.TemporaryDirectory() as td:
             meta_dir = os.path.join(td, "meta")
             os.makedirs(meta_dir)
-            with open(os.path.join(meta_dir, "info.json"), "w") as f:
+            with open(os.path.join(meta_dir, "info.json"), "w", encoding="utf-8") as f:
                 json.dump(info, f)
             assert auto_detect_format(td) == "daimon"
 
@@ -272,20 +272,21 @@ class TestExport:
         with tempfile.TemporaryDirectory() as td:
             path = export_data(data, os.path.join(td, "out"), format="json")
             assert os.path.exists(path)
-            with open(path) as f:
+            with open(path, encoding="utf-8") as f:
                 d = json.load(f)
-            assert d["frames"][0]["schema_v2"]["contact"] is True
+            # v3.0：format="json" 写的是 V3 结构，帧字段是扁平的
+            # （不再是 V2 的 frames[i].schema_v2 嵌套）。
+            assert d["spec_version"].startswith("3")
+            assert d["frames"][0]["contact"] is True
 
-    def test_csv_export(self):
+    def test_removed_csv_export_raises(self):
+        """csv 出口已移除，必须明确报错，不能静默写 JSON。"""
         from tlabel.core.types import TLabelData, TLabelFrame
         from tlabel.export.writer import export_data
+
         frames = [TLabelFrame(
             frame_idx=0, timestamp_s=0.0,
-            schema_v2=TLabelSchemaV2(
-                contact=True, force_magnitude=0.5,
-                slip_event=False, contact_centroid=[0.5, 0.5],
-                confidence=0.9,
-            ),
+            schema_v2=TLabelSchemaV2(contact=True, confidence=0.9),
             manipulation_phase="idle", confidence=0.9,
         )]
         data = TLabelData(
@@ -293,12 +294,9 @@ class TestExport:
             episode_info={"source": "test"}, capabilities={"contact": True},
         )
         with tempfile.TemporaryDirectory() as td:
-            path = export_data(data, os.path.join(td, "out"), format="csv")
-            assert os.path.exists(path)
-            with open(path) as f:
-                lines = f.readlines()
-            assert len(lines) == 2  # header + 1 data row
-            assert "contact" in lines[0]
+            with pytest.raises(ValueError) as exc:
+                export_data(data, os.path.join(td, "out"), format="csv")
+            assert "已移除" in str(exc.value)
 
 
 class TestDemo:

@@ -186,6 +186,47 @@ def test_structural_level_is_distinguishable_from_core():
     assert structural.level != core.level
 
 
+def test_conformance_level_is_computed_not_read():
+    """TL-10.2-4：等级必须由 capabilities 与 field_status 算出，不得读存储字段。
+
+    一份数据可以在自己身上写 `conformance_level: "extended"`。如果校验器信了
+    这个字段，报告就会写「达到 Extended」——而它的能力声明全是 false、值也没
+    来源，实际连 Core 都过不去。等级一旦变成可自报的字段，就退化成一句广告语。
+
+    这里塞一个假的等级字段，断言两件事：报告等级仍按 `level=` 参数走；
+    同一份数据在 Core 下照样不通过。
+    """
+    frame = base_frame(contact=True)
+    dataset = base_dataset()
+    dataset["capabilities"] = {**dataset["capabilities"], "contact": False}
+    dataset["conformance_level"] = "extended"       # 生产者自报，必须被忽略
+
+    report = run(frame, dataset, level="core")
+
+    assert report.level == "core", (
+        f"报告等级必须来自实际执行的检查，实际读到：{report.level!r}"
+    )
+    assert not report.ok, "自报 extended 不能豁免 Core 级的能力一致性检查"
+
+
+def test_declared_level_field_does_not_change_report_level():
+    """TL-10.2-4 反面：数据里声明更低等级也不能让报告自降。
+
+    反向的偷懒同样要防：一份数据写 `conformance_level: "structural"`，然后
+    期望校验器只跑语法层、跳过语义检查。等级是校验器对数据下的结论，
+    不是数据对校验器提的要求。
+    """
+    dataset = base_dataset()
+    dataset["conformance_level"] = "structural"
+
+    report = run(base_frame(), dataset, level="extended")
+
+    assert report.level == "extended"
+    # extended 下 capabilities 里为 false 的字段（torque_vector 等）不得有值，
+    # 基底满足；这里只确认报告没有因为数据自报而退化成 structural。
+    assert report.level != "structural"
+
+
 # ─────────────────────────────────────────────────────────────
 # 10.3 校验层次
 # ─────────────────────────────────────────────────────────────

@@ -1,7 +1,7 @@
 """
 V3.0 符合性用例测试
 
-把 `tlabel-v3-spec/conformance/cases.yaml` 的 26 个用例变成 pytest 参数化测试，
+把 `tests/conformance/cases.yaml` 的用例变成 pytest 参数化测试，
 并固化若干「改好应当消失」的对照断言——防止校验器退化成恒真。
 
 权威来源：tlabel-spec-v3.md 第 5、7、8、9、10、11 章
@@ -21,12 +21,20 @@ from tlabel.v3 import validate  # noqa: E402
 
 
 def _find_cases() -> Path:
+    """符合性向量已从 `tlabel-v3-spec/conformance/` 迁入 `tests/conformance/`。
+
+    V3 草案目录已归档（见 `_archive/标准历史_20261202/`），向量作为测试资产
+    随测试一起留在仓库内，不再依赖外部规范目录。
+    """
     here = Path(__file__).resolve()
     for parent in here.parents:
-        cand = parent / "tlabel-v3-spec" / "conformance" / "cases.yaml"
+        cand = parent / "tests" / "conformance" / "cases.yaml"
         if cand.is_file():
             return cand
-    pytest.skip("找不到 conformance/cases.yaml")
+        cand = parent / "conformance" / "cases.yaml"
+        if cand.is_file():
+            return cand
+    pytest.skip("找不到 tests/conformance/cases.yaml", allow_module_level=True)
 
 
 CASES_PATH = _find_cases()

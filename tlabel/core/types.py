@@ -75,6 +75,8 @@ class TLabelFrame:
         "primitive_label",  # v0.13: primitive名称，如 'wrap', 'lift', 'grasp'
         "primitive_confidence",  # v0.13: AI预标注的置信度 0.0-1.0
         "schema_v2",  # v0.17: Schema V2.1 结构化标注 (TLabelSchemaV2) — 必填
+        "v3_field_status",  # V3 的 field_status 原样保留（仅在读 V3 文件时非空）
+        "instance_id",  # v3.0: 多实例数据集里这一帧属于哪个传感器实例
     ]
 
     def __init__(self, frame_idx: int, timestamp_s: float,
@@ -85,7 +87,9 @@ class TLabelFrame:
                  image: Optional[Any] = None,
                  image_path: Optional[str] = None,
                  primitive_label: Optional[str] = None,
-                 primitive_confidence: float = 1.0):
+                 primitive_confidence: float = 1.0,
+                 v3_field_status: Optional[Dict[str, str]] = None,
+                 instance_id: Optional[str] = None):
         if schema_v2 is None:
             raise ValueError(
                 "schema_v2 is required since v0.17 (Breaking Change). "
@@ -102,6 +106,17 @@ class TLabelFrame:
         self.image_path = image_path  # 图像文件路径，用于懒加载
         self.primitive_label = primitive_label  # v0.13: primitive名称
         self.primitive_confidence = primitive_confidence  # v0.13: 置信度
+        # V3 的 field_status：回答「这个物理量为什么没有值」。
+        # 读 V3 文件时原样保留——它是 V3 最核心的语义（区分「没测」和
+        # 「测到零」），转成 V2 的 None 就丢了。写 V2 文件时不输出。
+        self.v3_field_status = v3_field_status or {}
+        # v3.0：多实例数据集里这一帧属于哪个传感器实例（TL-9.6-1）。
+        # 单传感器数据保持 None——不是空字符串，也不是 "default"：
+        # 空值会被校验器当成「声明了但没写名字」，而 None 表示「没有这个概念」。
+        #
+        # 为什么放在帧上而不是靠 episode 级推断：一个 episode 里两个指位
+        # 同时接触时，帧序列是交错的。没有帧级标签就没法把数据拆回各个传感器。
+        self.instance_id = instance_id
 
     @property
     def contact(self) -> Optional[bool]:
@@ -268,7 +283,12 @@ class TLabelData:
                  calibration_params: Optional[Dict] = None,
                  sensor_profile: Optional[Dict] = None,
                  streamed: bool = False,
-                 aggregate_stats: Optional[Dict] = None):
+                 aggregate_stats: Optional[Dict] = None,
+                 frames_of_reference: Optional[List[Dict]] = None,
+                 field_provenance: Optional[Dict[str, Dict]] = None,
+                 provenance: Optional[Dict] = None,
+                 sensor_specific_meta: Optional[Dict[str, Dict]] = None,
+                 instances: Optional[List[Dict]] = None):
         self.frames = frames
         self.sensor_info = sensor_info
         self.episode_info = episode_info
@@ -287,6 +307,63 @@ class TLabelData:
         # 帧数与时长改由 aggregate_stats 提供，避免下游把 num_frames=0 误判为空数据。
         self.streamed = streamed
         self.aggregate_stats = aggregate_stats or {}
+        # v3.0：坐标系声明（TL-8.1-2）。V2 没有坐标系概念，所以这是新增的
+        # 可选字段——默认空列表，不影响任何现有构造调用。
+        #
+        # 为什么放在数据对象上而不是让导出方另传参数：坐标系是传感器几何的
+        # 属性，只有 adapter 知道自己的 taxel 间距和轴向。让它随数据一起走，
+        # 比让每个调用方记得再传一遍更不容易漏。
+        self.frames_of_reference = frames_of_reference or []
+        # v3.0：字段级来源声明（TL-9.2-1）。形如
+        #   {"normal_force": {"type": "derived_measurement",
+        #                     "input_refs": ["force_vector"],
+        #                     "method_id": "normal_component_z"}}
+        # 这是**字段级**，不是帧级（TL-9.1 的分层：设备级→字段级→帧级）。
+        # 只有极少数帧会覆盖字段级声明，那种情况在桥接时逐帧传。
+        #
+        # 为什么默认 None 而不是空 dict：None 表示「这个适配器没说」，
+        # 桥接层据此不填 field_provenance，校验器报 VALUE_WITHOUT_PROVENANCE。
+        # 空 dict 看起来像「说过了，但没有字段有来源」，两者在下游表现一样，
+        # 但日志和排查时的含义完全不同。
+        #
+        # 为什么不从 capabilities 推断：capability=true 只说明「能测」，
+        # 不说明「这次是怎么测的」。推断出来的来源是编的。
+        self.field_provenance = field_provenance
+        # v3.0：**数据集级**来源声明（TL-9.2-3）。与上面的 field_provenance
+        # 不同层：field_provenance 说「这个字段的值怎么来的」，provenance 说
+        # 「这份数据整体怎么来的」（设备型号/固件/标定/采集方法）。
+        #
+        # 校验器只有在字段级没写时才回退到这一层，而且必须带 `type`
+        # （五类之一）加该类的必填项，否则解析不出来源（TL-9.3-2）。
+        # 同样默认 None：不编来源。
+        self.provenance = provenance
+        # v3.0：`sensor_specific` 每个键的元数据（TL-9.5-3）。形如
+        #   {"grid_region": {"unit": "1",
+        #                    "definition": "6x6 taxel grid 上的一块 3x3 子区",
+        #                    "method_id": "grabette_grid_partition_by_max_taxel",
+        #                    "namespace": "grabette"}}
+        # 桥接层（`v3/serialize._structure_sensor_specific`）拿它把各适配器
+        # 产出的裸值包装成 TL-9.5-3 要求的 5 键结构。
+        #
+        # 为什么元数据放数据对象而不是逐处改产出代码：同一个键可能在 load()
+        # 的多条分支里被写（例如有 Tac3D 和没 Tac3D 两条路径），逐处改要
+        # 重复写同样的 unit/definition，改漏一处就少一个键。集中一份元数据，
+        # 产出代码一个字不用动。
+        #
+        # 默认 None：表示「这个适配器没写元数据」，桥接层原样带过，
+        # 校验器按 TL-9.5-3 报 SENSOR_SPECIFIC_UNSTRUCTURED——不假装包装。
+        self.sensor_specific_meta = sensor_specific_meta
+        # v3.0：多实例声明（TL-9.6-1）。形如
+        #   [{"instance_id": "cam_left_hand_indexFinger",
+        #     "sensor_id": "daimon_taclaw_left_index",
+        #     "capabilities": {...}},
+        #    ...]
+        # 单传感器数据集保持 None/空列表（TL-9.6-2 允许省略）。
+        #
+        # 只有适配器知道自己的数据里到底有几个物理传感器、它们各自的
+        # capabilities 是什么。让这件事随数据一起走，比让导出方去数
+        # 帧里的 instance_id 再反推更可靠——反推不出 capabilities。
+        self.instances = instances or []
 
     @staticmethod
     def _apply_sensor_profile_defaults(sensor_profile: Optional[Dict],
@@ -571,10 +648,18 @@ class TLabelData:
 
         return summary
 
-    def export(self, output_path: str, format: str = "auto"):
-        """导出标注数据"""
+    def export(self, output_path: str, format: str = "auto", **kwargs):
+        """导出标注数据
+
+        Args:
+            output_path: 输出路径。
+            format: ``"v3"`` / ``"json"`` / ``"auto"``，三者等价，都写 V3
+                规范结构 JSON。V2 的 csv / hdf5 出口已移除。
+            **kwargs: 透传给 ``v3.serialize.from_tlabel_data()``，另可传
+                ``include_notes``。
+        """
         from tlabel.export.writer import export_data
-        return export_data(self, output_path, format=format)
+        return export_data(self, output_path, format=format, **kwargs)
 
     def export_ftp1(self, output_path: str, sensor_name: str = "GelSightMini",
                     functional_areas=None, side: str = "right",

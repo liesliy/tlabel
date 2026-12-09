@@ -68,59 +68,111 @@ data.review()
 ### 方式一：使用面板导出按钮（推荐）
 
 在交互面板底部，有三个醒目的导出按钮：
-- **💾 导出 JSON**（粉红色主按钮）：完整 TLabel Format v2，包含元数据
-- ** 导出 CSV**（粉色边框按钮）：扁平表格格式，适合 Excel/pandas
-- **🔬 导出 HDF5**（灰色边框按钮）：科研标准格式（点击后提示使用 Python API）
+- **💾 导出 V3 JSON**（粉红色主按钮）：完整的 TLabel v3.0 规范结构，
+  和 `data.export("x.json")` 写出来的完全一致。CSV / HDF5 两个按钮在
+  v3.0 已移除——它们产的是 V2 的扁平结构，下游认不了
 
 直接点击对应按钮即可下载！
 
 ### 方式二：使用 Python 代码
 
 ```python
-# 导出为 JSON（完整 TLabel Format v2）
+# 导出为 TLabel v3.0 规范结构 JSON（唯一出口）
 data.export("gelsight_annotated.json")
 
-# 导出为 CSV（方便 pandas/Excel 分析）
-data.export("gelsight_annotated.csv")
-
-# 导出为 HDF5（MATLAB/SciPy 兼容）
-data.export("gelsight_annotated.hdf5")
+# 带上来源声明再导一次。不写 provenance 的话，每个非 null 的核心字段
+# 都会报 VALUE_WITHOUT_PROVENANCE（TL-9.2-1）——值摆在那里却说不清怎么来的，
+# 下游无法复现也判断不了可信度。
+data.export(
+    "gelsight_annotated.json",
+    provenance={
+        "type": "externally_supplied",     # 五类之一，见下
+        "source_id": "gelsight_mini/lab_session_20261204",
+    },
+)
 ```
 
-> 💡 **提示**：HDF5 格式由于浏览器限制，需要通过 Python API 导出。JSON 和 CSV 可以直接在面板中点击下载。
+`provenance.type` 取五类之一，并按类补必填项：
+
+| type | 必填项 | 什么时候用 |
+|---|---|---|
+| `direct_measurement` | `sensor_or_channel_id` | 传感器直接读到的量 |
+| `derived_measurement` | `input_refs` + `method_id` | 由别的量算出来的 |
+| `model_inference` | `method_id` | 模型推断的 |
+| `human_annotation` | `annotator_id` | 人工标的 |
+| `externally_supplied` | `source_id` | 从别处拿来的数据 |
+
+> ⚠️ **含 `slip_event` 的数据集不能用 `direct_measurement`**——滑移是判定
+> 出来的，不是测出来的（TL-5.6-1）。这种情况用 `derived_measurement`
+> 或 `model_inference`，并给出 `method_id`。
+
+> 💡 **提示**：V2 的 CSV / HDF5 出口在 v3.0 已移除。TL-10.6 为扁平载体规定了
+> null 编码、列到字段的映射和 sentinel 声明，但需要按 V3 的 8 个核心字段
+> 重新设计列，等这条设计落地再加回来。现在请用 JSON。
 
 JSON 输出示例：
 ```json
 {
-  "schema_version": "0.4.0",
-  "sensor_info": {
-    "type": "vision_based_tactile",
-    "model": "GelSight Mini"
-  },
+  "spec_version": "3.0.0",
+  "time_base": "dataset_start",
   "capabilities": {
     "contact": true,
-    "force_magnitude": true,
-    "optical_flow_magnitude": true,
-    ...
+    "contact_centroid": false,
+    "normal_force": true,
+    "force_vector": true,
+    "torque_vector": false,
+    "slip_event": true,
+    "slip_velocity": false,
+    "temperature": false
   },
-  "episodes": [
+  "provenance": {
+    "device": {
+      "type": "gelsight_mini",
+      "model": "GelSight Mini (Demo)",
+      "resolution": "240x320"
+    },
+    "type": "externally_supplied",
+    "source_id": "tlabel builtin demo dataset: demo_gelsight.json"
+  },
+  "frames_of_reference": [
     {
-      "episode_id": "episode_0",
-      "frames": [
-        {
-          "frame_idx": 0,
-          "timestamp_s": 0.0,
-          "contact": 0.0,
-          "force_magnitude": 0.0,
-          "slip_event": 0.0,
-          "manipulation_phase": "idle",
-          ...
-        }
-      ]
+      "frame_id": "surface_0",
+      "dimension": 2,
+      "frame_type": "sensor_local",
+      "handedness": "right",
+      "axes": {"x": "tangential_1", "y": "tangential_2"},
+      "reference_object": "sensor_sensitive_surface"
+    }
+  ],
+  "frames": [
+    {
+      "timestamp_s": 0.0,
+      "contact": false,
+      "contact_centroid": null,
+      "normal_force": null,
+      "force_vector": null,
+      "slip_event": false,
+      "slip_velocity": null,
+      "temperature": null,
+      "manipulation_phase": "idle",
+      "field_status": {
+        "contact_centroid": "unsupported",
+        "normal_force": "not_acquired",
+        "force_vector": "not_acquired",
+        "slip_velocity": "unsupported",
+        "temperature": "unsupported"
+      }
     }
   ]
 }
 ```
+
+两个地方值得注意：
+
+- `field_status` 只记录「为什么没有值」。`normal_force` 那帧真读到值时，
+  这个键里就没有它——有值就是有值，不需要额外说明。
+- `capabilities` 里声明 `false` 的字段（如 `contact_centroid`），每帧都会
+  带 `"unsupported"`。这是设备级事实，跟某一帧有没有读到无关。
 
 ## 进阶技巧
 

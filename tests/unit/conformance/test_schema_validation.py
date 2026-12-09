@@ -18,7 +18,7 @@ SCHEMA_PATH = Path(__file__).parent.parent.parent.parent / "schema" / "tlabel-sc
 
 @pytest.fixture
 def schema():
-    with open(SCHEMA_PATH) as f:
+    with open(SCHEMA_PATH, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -65,7 +65,7 @@ def test_schema_file_exists():
 
 def test_schema_is_valid_json():
     """Schema must be valid JSON."""
-    with open(SCHEMA_PATH) as f:
+    with open(SCHEMA_PATH, encoding="utf-8") as f:
         schema = json.load(f)
     assert "$schema" in schema
     assert schema["title"] == "TLabel Schema V2.1"

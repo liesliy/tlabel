@@ -213,8 +213,12 @@ class TestXelaCsvLoading:
         assert data.episode_info["num_taxels"] == 24
         contact_frames = [f.frame_idx for f in data.frames if f.contact]
         assert contact_frames == [10, 11]
+        # V3 的 contact_centroid 单位是 mm（TL-5.2-2）。本数据集没给 taxel
+        # 物理间距，归一化网格坐标转不了 mm —— 核心字段留 None，归一化坐标
+        # 在 sensor_specific 里，键名和单位都写明。
         # 扁平布局按单行排列：x=15/23, y=0.5
-        centroid = data.frames[10].schema_v2.contact_centroid
+        assert data.frames[10].schema_v2.contact_centroid is None
+        centroid = data.frames[10].sensor_specific["contact_centroid_normalized_2d"]
         assert centroid[0] == pytest.approx(15.0 / 23.0, abs=1e-3)
         assert centroid[1] == pytest.approx(0.5, abs=1e-3)
 
@@ -260,27 +264,28 @@ class TestContactDetection:
         assert sum(1 for f in data.frames if f.contact) == 0
 
     def test_centroid_at_pressed_taxel(self, xela_adapter, tmp_path):
-        """接触质心应落在受压 taxel 的归一化网格坐标"""
+        """接触质心应落在受压 taxel 的归一化网格坐标（sensor_specific 内）"""
+        def _centroid(data):
+            assert data.frames[10].schema_v2.contact_centroid is None
+            return data.frames[10].sensor_specific["contact_centroid_normalized_2d"]
+
         # taxel (0,0) → [0, 0]
         path = tmp_path / "corner.csv"
         _write_recording(str(path),
                          _recording(press_frames=(10,), taxel=(0, 0)))
-        data = xela_adapter.load(str(path))
-        assert data.frames[10].schema_v2.contact_centroid == [0.0, 0.0]
+        assert _centroid(xela_adapter.load(str(path))) == [0.0, 0.0]
 
         # taxel (3,5) → [1, 1]
         path = tmp_path / "corner2.csv"
         _write_recording(str(path),
                          _recording(press_frames=(10,), taxel=(3, 5)))
-        data = xela_adapter.load(str(path))
-        assert data.frames[10].schema_v2.contact_centroid == [1.0, 1.0]
+        assert _centroid(xela_adapter.load(str(path))) == [1.0, 1.0]
 
         # taxel (2,3) → [3/5, 2/3]
         path = tmp_path / "center.csv"
         _write_recording(str(path),
                          _recording(press_frames=(10,), taxel=(2, 3)))
-        data = xela_adapter.load(str(path))
-        centroid = data.frames[10].schema_v2.contact_centroid
+        centroid = _centroid(xela_adapter.load(str(path)))
         assert centroid[0] == pytest.approx(0.6, abs=1e-3)
         assert centroid[1] == pytest.approx(2.0 / 3.0, abs=1e-3)
 
@@ -295,7 +300,8 @@ class TestContactDetection:
 
         data = xela_adapter.load(str(path))
 
-        centroid = data.frames[10].schema_v2.contact_centroid
+        assert data.frames[10].schema_v2.contact_centroid is None
+        centroid = data.frames[10].sensor_specific["contact_centroid_normalized_2d"]
         assert centroid[0] == pytest.approx(0.5, abs=1e-3)
         assert centroid[1] == pytest.approx(0.0, abs=1e-3)
 
@@ -311,7 +317,8 @@ class TestContactDetection:
 
         data = xela_adapter.load(str(path))
 
-        centroid = data.frames[10].schema_v2.contact_centroid
+        assert data.frames[10].schema_v2.contact_centroid is None
+        centroid = data.frames[10].sensor_specific["contact_centroid_normalized_2d"]
         assert 0.0 <= centroid[0] <= 1.0
         assert 0.0 <= centroid[1] <= 1.0
 
@@ -346,7 +353,10 @@ class TestSchemaOutput:
 
         # 可靠字段已填充
         assert sv2.contact is True
-        assert sv2.contact_centroid is not None
+        # contact_centroid 也留 None：V3 要求 mm，没有 taxel 物理间距转不了。
+        # 归一化坐标在 sensor_specific，不是丢掉。
+        assert sv2.contact_centroid is None
+        assert data.frames[10].sensor_specific["contact_centroid_normalized_2d"]
         # 无法可靠映射的字段为 None（不是 0）
         assert sv2.force_magnitude is None
         assert sv2.force_vector is None
@@ -357,8 +367,11 @@ class TestSchemaOutput:
         assert sv2.object_deformation is None
         assert sv2.temperature is None
         assert sv2.manipulation_phase is None
-        # slip_event 是 Required bool 字段，保持 False 而非 None
-        assert sv2.slip_event is False
+        # v3.0：None 而不是 False。V2 把 slip_event 当 Required bool，
+        # 只能填 False；但 V3 是三态（true / false / unknown），False 表示
+        # "确定没有滑移"。XELA 没有经过验证的滑移判据（能力声明也是 False），
+        # 它根本没测 —— 填 False 等于替下游下了一个数据不支持的结论。
+        assert sv2.slip_event is None
 
     def test_default_compliance_level_is_l1(self, xela_adapter, tmp_path):
         """数据集未文档化力单位，默认 compliance level 应为 L1"""
@@ -383,7 +396,8 @@ class TestSchemaOutput:
         assert sv2.force_vector == [0.0, 0.0, 1.0]
         assert sv2.force_magnitude == pytest.approx(1.0)
         assert sv2.compliance_level == "L3"
-        assert sv2.contact_centroid is not None
+        # force_scale 标定的是力，不是 taxel 间距 —— 质心仍是 None
+        assert sv2.contact_centroid is None
         # 标定信息记录
         assert data.calibration_params == {"force_scale": 0.001}
 
@@ -407,8 +421,11 @@ class TestSchemaOutput:
 
         for kwargs in ({}, {"force_scale": 0.001}):
             data = xela_adapter.load(str(path), **kwargs)
+            caps = xela_adapter.get_capabilities()
             for frame in data.frames:
-                is_valid, errors = frame.schema_v2.validate()
+                # contact_centroid 声明 False，V2 校验器据此豁免
+                # 「有接触就必须有质心」——见 core/schema.py 的 TL-5.2-7 豁免。
+                is_valid, errors = frame.schema_v2.validate(capabilities=caps)
                 assert is_valid, (
                     f"kwargs={kwargs}, frame={frame.frame_idx}: {errors}"
                 )
@@ -451,7 +468,7 @@ class TestMalformedInput:
     def test_empty_file_raises_value_error(self, xela_adapter, tmp_path):
         """空 CSV 应抛出有意义的 ValueError"""
         path = tmp_path / "empty.csv"
-        path.write_text("")
+        path.write_text("", encoding="utf-8")
 
         with pytest.raises(ValueError, match="(空|empty|无法解析|0 帧|no data)"):
             xela_adapter.load(str(path))
@@ -587,7 +604,7 @@ class TestMalformedInput:
     def test_unsupported_extension_raises_value_error(self, xela_adapter, tmp_path):
         """不支持的扩展名应抛 ValueError"""
         path = tmp_path / "xela.h5"
-        path.write_text("not hdf5")
+        path.write_text("not hdf5", encoding="utf-8")
 
         with pytest.raises(ValueError, match="(不支持|unsupported|格式|format)"):
             xela_adapter.load(str(path))
@@ -655,8 +672,10 @@ class TestCapabilitiesAndSensorInfo:
 
         # 可靠提供的
         assert caps["contact"] is True
-        assert caps["contact_centroid"] is True
         assert caps["confidence"] is True
+        # V3 的 contact_centroid 单位是 mm（TL-5.2-2）。本数据集没给 taxel
+        # 物理间距，也没文档化贴片朝向，归一化网格坐标转不了 mm。
+        assert caps["contact_centroid"] is False
         # 需标定系数才能输出 SI 单位的（默认输出 None）
         assert caps["force_magnitude"] is True
         assert caps["force_vector"] is True
@@ -763,7 +782,8 @@ class TestExtractSchemaDirect:
         assert schema.force_vector == [0.0, 0.0, 20.0]
         assert schema.force_magnitude == pytest.approx(20.0)
         assert schema.compliance_level == "L3"
-        assert schema.contact_centroid is not None
+        # force_scale 标定的是力，不是 taxel 间距 —— 质心仍是 None
+        assert schema.contact_centroid is None
 
     def test_extract_schema_invalid_shape(self, xela_adapter):
         """力矩阵最后一维不为 3 时应抛 ValueError"""

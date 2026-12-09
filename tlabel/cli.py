@@ -17,7 +17,7 @@ import sys
 import json
 import argparse
 from pathlib import Path
-from typing import Optional, List, Dict, Any
+from typing import Optional, List, Dict, Any, Tuple
 
 from tlabel.core.schema import SCHEMA_V2_FIELD_NAMES
 
@@ -99,6 +99,70 @@ def validate_tlabel_file(file_path: str) -> List[ValidationResult]:
     return results
 
 
+def _validate_v3_dataset(data: dict) -> List[ValidationResult]:
+    """用 V3 校验器校验 ``spec_version`` 结构（正本 TL-10）。
+
+    V2 的检查项（``schema_version`` / ``format`` / 帧里的 ``schema_v2``）
+    在 V3 里一个都不存在。拿 V2 规则去校验 V3 文件，报出来的全是假错误——
+    用户会以为文件坏了，其实是校验器认错了结构。
+
+    **按问题类型归并**：同一个问题在几百帧里会重复几百条（「每帧的 contact
+    都没有 provenance」），逐条打印会把真正要看的东西淹掉。这里按
+    ``(outcome, code, clause)`` 分组，每组报一条「共 N 处 + 首例」。
+    """
+    from tlabel.v3.validator import assess
+
+    results: List[ValidationResult] = []
+    frames = data.get("frames") or []
+    results.append(ValidationResult(
+        "info",
+        f"TLabel {data.get('spec_version')} 结构 / 共 {len(frames)} 帧",
+    ))
+
+    report = assess(data)
+
+    groups: "Dict[Tuple[str, str, str], List[Any]]" = {}
+    order: List[Tuple[str, str, str]] = []
+    for finding in report.findings:
+        key = (finding.outcome, finding.code, finding.clause)
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(finding)
+
+    for key in order:
+        outcome, code, clause = key
+        items = groups[key]
+        if outcome == "error":
+            level = "error"
+        elif outcome == "not_verified":
+            level = "info"
+        else:
+            level = "warning"
+
+        first = items[0]
+        message = first.message
+        if len(items) > 1:
+            message = f"{message}（同类共 {len(items)} 处，首例 {first.path}）"
+
+        results.append(ValidationResult(level, message, f"{clause} {code}".strip()))
+
+    if report.achieved_level is None:
+        results.append(ValidationResult(
+            "error", "未达 Structural：结构检查未通过，后面的语义检查无从谈起"))
+    elif report.conformant:
+        results.append(ValidationResult(
+            "info", f"✅ 符合等级：{report.achieved_level}"))
+    else:
+        results.append(ValidationResult(
+            "warning",
+            f"达成等级 {report.achieved_level}，但不算符合"
+            f"（TL-10.2-2：Structural 单独不得声明符合）",
+        ))
+
+    return results
+
+
 def _validate_json_file(path: Path) -> List[ValidationResult]:
     """校验 JSON 格式的 tlabel 文件"""
     results = []
@@ -108,6 +172,11 @@ def _validate_json_file(path: Path) -> List[ValidationResult]:
     except (json.JSONDecodeError, UnicodeDecodeError) as e:
         results.append(ValidationResult("error", f"JSON 解析失败: {e}"))
         return results
+
+    # V3（正本 10.1 结构）走 V3 校验器。V2 的检查项在 V3 里一个都不存在，
+    # 硬按 V2 校验只会刷一屏假错误。
+    if "spec_version" in data:
+        return _validate_v3_dataset(data)
 
     # 检查顶层字段
     if "schema_version" not in data:
@@ -676,6 +745,38 @@ def _cli_format_names(registry) -> list:
     return sorted(names)
 
 
+def _parse_provenance(spec: Optional[str]) -> Optional[Dict[str, Any]]:
+    """解析 ``--provenance`` 的 ``k=v,k=v`` 形式（TL-9.2-3）。
+
+    列表型键（``input_refs``）用 ``|`` 分隔——``,`` 已经用来分隔键值对了。
+
+    不写就是 ``None``，不是空 dict：``None`` 表示「没说」，桥接层据此不填
+    provenance，校验器报 VALUE_WITHOUT_PROVENANCE；空 dict 看起来像
+    「说过了但没有内容」，两者在下游表现一样，排查时的含义完全不同。
+    """
+    if not spec:
+        return None
+
+    out: Dict[str, Any] = {}
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        if "=" not in part:
+            raise ValueError(
+                f"--provenance 需要 key=value 形式，收到 {part!r}"
+            )
+        key, value = part.split("=", 1)
+        key, value = key.strip(), value.strip()
+        if not key:
+            raise ValueError(f"--provenance 有空键：{part!r}")
+        if key == "input_refs":
+            out[key] = [v.strip() for v in value.split("|") if v.strip()]
+        else:
+            out[key] = value
+    return out
+
+
 def _export_kwargs(args, exporter_id: str, task_override=None) -> dict:
     """按目标导出器组装参数。
 
@@ -695,6 +796,13 @@ def _export_kwargs(args, exporter_id: str, task_override=None) -> dict:
 
     if exporter_id == "lerobot":
         return {"overwrite": bool(getattr(args, "overwrite", False))}
+
+    if exporter_id == "v3":
+        kwargs: Dict[str, Any] = {}
+        prov = _parse_provenance(getattr(args, "provenance", None))
+        if prov is not None:
+            kwargs["provenance"] = prov
+        return kwargs
 
     if exporter_id == "ftp1":
         kwargs = {}
@@ -802,7 +910,7 @@ def cmd_export(args):
     from tlabel.core.registry import get_adapter, _ensure_adapters
     from tlabel.export.registry import get_registry
 
-    requested = (args.format or "lerobot").lower()
+    requested = (args.format or "v3").lower()
     exporter_id = _resolve_export_format(requested)
     registry = get_registry()
 
@@ -880,6 +988,43 @@ def cmd_export(args):
     print("=" * 60)
     print(f"✅ 导出成功！")
     print(f"   输出:   {result.output_path}")
+
+    # 导出成功了，但产物可能过不了语义检查。提前说清楚，别等用户
+    # 跑 validate 看到一片红才知道差什么。
+    if (exporter_id == "v3" and not kwargs.get("provenance")
+            and not getattr(data, "provenance", None)
+            and not getattr(data, "field_provenance", None)):
+        print()
+        print("   ⚠️ 未声明来源（provenance）")
+        print("      结构检查能过，但每个非 null 的核心字段都会报")
+        print("      VALUE_WITHOUT_PROVENANCE（TL-9.2-1）。补上再导一次：")
+        print("      --provenance type=direct_measurement,"
+              "sensor_or_channel_id=<通道名>")
+
+    # 坐标系同理：V2 数据没有这个概念，迁移过来就是空的。向量字段
+    # （force_vector / torque_vector / slip_velocity / contact_centroid）
+    # 会被报 FRAME_NOT_DECLARED（TL-8.1-1），而且是硬错误。
+    # 这个不能替用户编——frame_type / handedness / reference_object 是
+    # 传感器的物理事实，猜错了下游的坐标变换会全错。
+    if exporter_id == "v3" and not getattr(data, "frames_of_reference", None):
+        has_vector = any(
+            getattr(getattr(f, "schema_v2", None), name, None) is not None
+            for f in (data.frames or [])
+            for name in ("force_vector", "torque_vector",
+                         "slip_velocity", "contact_centroid")
+        )
+        if has_vector:
+            print()
+            print("   ⚠️ 未声明坐标系（frames_of_reference）")
+            print("      数据里有向量字段，但没有坐标系声明，会被报")
+            print("      FRAME_NOT_DECLARED（TL-8.1-1）。用 Python API 补：")
+            print("      data.frames_of_reference = [{")
+            print("          'frame_id': 'sensor_0', 'dimension': 3,")
+            print("          'frame_type': 'sensor_local', 'handedness': 'right',")
+            print("          'axes': {'x': ..., 'y': ..., 'z': ...},")
+            print("          'reference_object': ...}]")
+            print("      轴名与 reference_object 必须是你传感器的真实几何，")
+            print("      不能填通用占位——坐标变换会全错。")
 
     stats = result.stats or {}
     num_frames = stats.get("num_frames") or stats.get("frames")
@@ -982,7 +1127,10 @@ def main():
     subparsers = parser.add_subparsers(dest="command", help="可用命令")
 
     # validate
-    p_validate = subparsers.add_parser("validate", help="校验数据文件是否符合 tlabel_v2 schema")
+    p_validate = subparsers.add_parser(
+        "validate",
+        help="校验 TLabel JSON 文件的字段与结构",
+    )
     p_validate.add_argument("path", help="数据文件或目录路径")
     p_validate.set_defaults(func=cmd_validate)
 
@@ -1013,15 +1161,20 @@ def main():
     # export
     p_export = subparsers.add_parser(
         "export",
-        help="导出数据为其他格式（lerobot / lerobot_create / ftp1 / json / csv / hdf5）",
+        help=(
+            "导出数据（默认 v3：TLabel v3.0 规范结构 JSON；"
+            "新建 LeRobot 数据集用 lerobot，写回已有数据集用 lerobot_writeback，"
+            "FTP-1 用 ftp1）"
+        ),
     )
     p_export.add_argument("input", help="输入数据文件路径")
     p_export.add_argument("output", help="输出目录或文件路径")
     p_export.add_argument(
-        "--format", "-f", default="lerobot",
+        "--format", "-f", default="v3",
         help=(
-            "导出格式（默认 lerobot，等价于 lerobot_create 新建数据集；"
-            "写回已有数据集用 lerobot_writeback；FTP-1 用 ftp1）"
+            "导出格式（默认 v3：TLabel v3.0 规范结构 JSON；"
+            "新建 LeRobot 数据集用 lerobot；写回已有数据集用 lerobot_writeback；"
+            "FTP-1 用 ftp1）"
         ),
     )
     p_export.add_argument(
@@ -1047,6 +1200,20 @@ def main():
     p_export.add_argument(
         "--areas", default=None,
         help="FTP-1 专用：手部功能区，逗号分隔（如 0,1）",
+    )
+    p_export.add_argument(
+        "--provenance", default=None,
+        help=(
+            "v3 专用：数据集级来源声明，key=value 逗号分隔。"
+            "type 取五类之一（direct_measurement / derived_measurement / "
+            "model_inference / human_annotation / externally_supplied），"
+            "并按类补必填项：direct→sensor_or_channel_id，"
+            "derived→input_refs+method_id，model→method_id，"
+            "human→annotator_id，external→source_id。"
+            "列表型 input_refs 用 | 分隔。"
+            "例：type=direct_measurement,sensor_or_channel_id=gelstick_0。"
+            "不传则产物不带 provenance，校验会报 VALUE_WITHOUT_PROVENANCE"
+        ),
     )
     p_export.add_argument(
         "--overwrite", action="store_true",

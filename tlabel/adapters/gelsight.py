@@ -5,7 +5,6 @@ GelSight/DIGIT 适配器 — 将force pkl数据转换为TLabelData
 DIGIT与GelSight共用此适配器（force数据集schema一致）。
 """
 
-import math
 import pickle
 import numpy as np
 from pathlib import Path
@@ -154,6 +153,11 @@ def _extract_tlabel_v2(diff_img, is_contact, delta_mag_shear=None,
 
     col_sums = np.sum(np.abs(gray), axis=0)
     centroid_x = float(np.average(np.arange(gray.shape[1]), weights=col_sums)) / gray.shape[1] if col_sums.sum() > 0 else 0.5
+    # v3.0：y 分量。此前这个适配器只算了 x（沿列加权），y 在出口处被硬编码成
+    # 0.5 —— 于是二维位置退化成一维。图像本身有行维度，y 是能算的，只是模板里
+    # 漏了。补上之后 sensor_specific 里有一份真正的二维归一化坐标。
+    row_sums = np.sum(np.abs(gray), axis=1)
+    centroid_y = float(np.average(np.arange(gray.shape[0]), weights=row_sums)) / gray.shape[0] if row_sums.sum() > 0 else 0.5
 
     nf_mag, nf_var = _compute_normal_field(diff_img)
     sf_mag, sf_dir = _compute_shear_field(diff_img)
@@ -191,6 +195,7 @@ def _extract_tlabel_v2(diff_img, is_contact, delta_mag_shear=None,
         "edge_density": round(edge_d, 4),
         "contact_area": round(contact_a, 4),
         "centroid_x": round(centroid_x, 4),
+        "centroid_y": round(centroid_y, 4),
         "normal_field_magnitude": round(nf_mag, 4),
         "normal_field_variance": round(nf_var, 4),
         "shear_field_magnitude": round(sf_mag, 4),
@@ -242,8 +247,8 @@ class GelSightAdapter(BaseAdapter):
     （图像强度 RMS，无量纲），而数据集本身就带标定力向量 ``traj["forces"]``
     —— 放着真力数据不用，反而拿形变冒充力。现在改为：
 
-    - 有 ``force_vector_N``：``force_magnitude`` = 力向量模长（真实 SI 牛顿值），
-      ``compliance_level`` = L3
+    - 有 ``force_vector_N``：``force_magnitude`` = 力向量 **z 分量**（真实 SI
+      牛顿值；取分量而非模长，见 TL-5.3-2），``compliance_level`` = L3
     - 无：``force_magnitude`` = None，``compliance_level`` = L1
     """
 
@@ -256,6 +261,97 @@ class GelSightAdapter(BaseAdapter):
     @property
     def supported_extensions(self):
         return [".pkl", ".pickle"]
+
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: GelSight/DIGIT 是视觉触觉：图像本身不是力，力是数据集另给的。所以
+    #: 这里有一条特别需要说清的边界 —— `contact` 和 `force_vector` **不是**
+    #: 本适配器从图像算出来的，而是 pkl 里原样带的标注/标定值。我们只是搬运，
+    #: 不知道上游怎么得到的，所以两者都声明 `externally_supplied` 而不是
+    #: `direct_measurement`。说成「直接测量」会把上游的未知方法伪装成我们的
+    #: 已知通道，那是造假。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact 来自 pkl 的 `in_contact` 数组（load() 里
+        # `ic = bool(in_contact[gidx])`）。数据集怎么判出这个布尔值的，
+        # 适配器没有依据——可能是力阈值，也可能是人工标注。不猜，按外部
+        # 供给记录。要升级成 derived 或 human_annotation，得先找到数据集
+        # 的标注说明。
+        "contact": {
+            "type": "externally_supplied",
+            "source_id": "facebook/digit-force-estimation:in_contact",
+        },
+        # force_vector 来自 pkl 的 `traj["forces"]`，是数据集用外部力传感器
+        # 同步采集的标定真值（这正是这个数据集存在的意义：给图像配真力）。
+        # 对本适配器而言是外部供给——我们没有测力通道，只读了别人的结果。
+        "force_vector": {
+            "type": "externally_supplied",
+            "source_id": "facebook/digit-force-estimation:trajectories.forces",
+        },
+        # normal_force = |Fz|，从 force_vector 取 z 分量再取绝对值。
+        # TL-5.3-2 禁止用模长，这里取分量。abs 是因为法向力方向由
+        # normal_reference 定义，符号没有信息量（按压 vs 拉扯在视觉触觉里
+        # 不可分）。
+        "normal_force": {
+            "type": "derived_measurement",
+            "input_refs": ["force_vector"],
+            "method_id": "normal_component_of_force_vector",
+            "method_params": {"axis": "z", "abs": True},
+            # TL-9.4-1 / TL-5.3-3：法向基准。含义是「法向 = 坐标系里声明为
+            # nominal_surface_normal 的那个轴」，即下面 FRAMES_OF_REFERENCE
+            # 的 z 轴。校验器据此复算 |F·n| 与 normal_force 比对，两边必须一致。
+            "normal_reference": "sensor_surface_nominal",
+        },
+        # slip_event 是图像梯度角方差代理：_extract_tlabel_v2 里
+        # `slip_ev = min(var(atan2(gy,gx)) / 100, 1)`，再 >0.5 转 bool。
+        # **注意这不是物理滑移检测**——图像梯度方向紊乱只能说明接触面
+        # 纹理在变，可能是滑移，也可能是形变或光照变化。caps 注释里已自承
+        # 「代理」。TL-5.6-1 强制它不能是 direct_measurement。
+        #
+        # 另外 pkl 里还有一份 `slip_label`，那是数据集给的，只用于
+        # manipulation_phase 的阶段划分，不进 slip_event 字段——两者不是
+        # 同一个东西，混用会让「谁判的滑移」说不清。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["diff_image"],
+            "method_id": "gelsight_slip_gradient_angle_variance",
+            "method_params": {"divisor": 100.0, "bool_threshold": 0.5},
+        },
+    }
+
+    #: 坐标系声明（V3 TL-8.1-2）。力向量来自 pkl 的 [Fx, Fy, Fz]，定义在
+    #: 传感器局部坐标系，z 轴垂直于 DIGIT/GelSight 凝胶表面（数据集的力
+    #: 就是按这个约定标定的，见 `delta_mag_normal` / `delta_mag_shear`
+    #: 对法向/切向的区分）。
+    #:
+    #: 只声明 3D。contact_centroid 恒 None（caps 里就是 False，没有物理
+    #: 尺寸转不了 mm），不声明 2D 坐标系。
+    FRAMES_OF_REFERENCE: List[Dict[str, Any]] = [
+        {
+            "frame_id": "gelsight_sensor_surface",
+            "dimension": 3,
+            "frame_type": "sensor_local",
+            "handedness": "right",
+            "axes": {
+                "x": "tangential_in_plane_1",
+                "y": "tangential_in_plane_2",
+                "z": "nominal_surface_normal",
+            },
+            "reference_object": "GelSight/DIGIT gel surface",
+        },
+    ]
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """四个字段的来源。
+
+        `contact` / `force_vector` 是外部供给（数据集原样带的标注与标定力），
+        `normal_force` / `slip_event` 是本适配器派生的。`contact_centroid`
+        等恒 None 的字段不写条目。
+        """
+        return self.FIELD_PROVENANCE
+
+    def get_frames_of_reference(self) -> List[Dict[str, Any]]:
+        """坐标系声明。随数据走，桥接层据此给 force_vector 填 frame 引用。"""
+        return self.FRAMES_OF_REFERENCE
 
     def extract_schema(self, raw_frame_data) -> TLabelSchemaV2:
         """将原始数据帧转换为 TLabel Schema V2（14维）
@@ -276,7 +372,8 @@ class GelSightAdapter(BaseAdapter):
 
         返回:
             TLabelSchemaV2 — L3（有标定力向量时）或 L1（无），
-            force_magnitude 取力向量模长（无标定数据时为 None），
+            force_magnitude 取力向量 z 分量（无标定数据时为 None；不用模长，
+            见 TL-5.3-2），
             object_deformation 恒为 None（图像强度 RMS 无量纲，不是毫米；
             原值见帧级 sensor_specific.deformation_image_rms）
         """
@@ -296,6 +393,7 @@ class GelSightAdapter(BaseAdapter):
 
         contact = float(tlabel_v2["contact"]) > 0.5
         centroid_x = tlabel_v2.get("centroid_x", 0.5)
+        centroid_y = tlabel_v2.get("centroid_y", 0.5)
         deformation = float(tlabel_v2["deformation_magnitude"])
 
         # 判断是否有标定力向量 → 动态升级 compliance_level
@@ -303,10 +401,21 @@ class GelSightAdapter(BaseAdapter):
         if force_vector_N is not None and len(force_vector_N) == 3:
             compliance_level = "L3"
             force_vector = [float(v) for v in force_vector_N]
-            # P9/T0-7：force_magnitude 从标定力向量取模长 —— 这才是真实的
-            # SI 牛顿值。此前这里填 deformation_magnitude（图像强度 RMS），
-            # 明明有真力数据却用形变代理。
-            force_magnitude = math.sqrt(sum(v * v for v in force_vector))
+            # force_magnitude 取力向量的 **z 分量**，不是模长。
+            #
+            # TL-5.3-2 明确禁止用 ‖F‖ = √(Fx²+Fy²+Fz²) 当法向力：只要 F 有
+            # 切向分量，模长就严格大于法向分量，而这个偏大的数看起来永远
+            # 合理，下游无从察觉。此前这里填的正是模长（P9/T0-7 把
+            # deformation_magnitude 换成模长，只解决了「用形变冒充力」，
+            # 没解决「用合力冒充法向力」）。
+            #
+            # 取 z 的依据：pkl 的 forces 是 [Fx, Fy, Fz]（见 extract_schema
+            # 的 raw_frame_data 说明），数据集出自 facebook/digit-force-
+            # estimation（Meta FAIR），其力向量定义在传感器局部坐标系、
+            # z 轴垂直于 DIGIT/GelSight 传感面。若换成轴序不同的数据集，
+            # 这里和 FIELD_PROVENANCE 的 normal_reference、以及
+            # FRAMES_OF_REFERENCE 的 z 轴语义必须同步改。
+            force_magnitude = abs(float(force_vector[2]))
         else:
             compliance_level = self.default_compliance_level
             force_vector = None
@@ -314,14 +423,26 @@ class GelSightAdapter(BaseAdapter):
             # 填进单位 N 的字段等于让下游把无量纲读数当牛顿值。
             force_magnitude = None
 
+        # 图像没解码成功时，滑移代理没有输入。`_extract_tlabel_v2` 会返回
+        # 全 0 的 empty 字典，`slip_event` 因此是 0.0 → 转成 False → 下游
+        # 读成「确定没滑移」。实际是「看不到」。TL-4.5-2 禁止用 0/false
+        # 表示未测量，这里置 None，由 load() 声明 not_acquired。
+        _diff = raw_frame_data.get("diff_img")
+        _image_ok = _diff is not None and getattr(_diff, "size", 0) > 0
+        _slip_event = (float(tlabel_v2["slip_event"]) > 0.5) if _image_ok else None
+
         return TLabelSchemaV2(
             contact=contact,
-            contact_centroid=[float(centroid_x), 0.5] if contact else None,
+            # v3.0：TL-5.2-2 要求毫米。这里只有 0-1 归一化坐标，pkl 里也没有
+            # 敏感面的物理尺寸，转不了 mm。TL-5.2-7 规定转不了就必须置 null
+            # 并标 unsupported，归一化坐标留在 sensor_specific。
+            # 原实现是 [centroid_x, 0.5] —— y 硬编码，二维退化成一维。
+            contact_centroid=None,
             contact_region=None,
             force_magnitude=force_magnitude,
             force_vector=force_vector,
             torque_vector=None,
-            slip_event=float(tlabel_v2["slip_event"]) > 0.5,
+            slip_event=_slip_event,
             slip_velocity=None,
             manipulation_phase=None,
             texture_class=None,
@@ -349,14 +470,16 @@ class GelSightAdapter(BaseAdapter):
 
         P9/T0-7：``force_magnitude`` 与 ``force_vector`` 都是**条件能力** ——
         仅当 pkl 携带标定 ``force_vector_N`` 时产出（此时 force_magnitude 取
-        力向量模长）。``load()`` 正常路径总是带标定力，故声明为 True；
+        力向量的 z 分量，不是模长）。``load()`` 正常路径总是带标定力，故声明为 True；
         裸调 ``extract_schema()`` 且无标定数据时会退化为 None。
         """
         return {
             "contact": True,
-            "contact_centroid": True,
+            # v3.0：False。只有 0-1 归一化坐标，没有物理尺寸，转不了 mm
+            # （TL-5.2-2 / TL-5.2-7）。归一化值在 sensor_specific 里。
+            "contact_centroid": False,
             "contact_region": False,
-            "force_magnitude": True,  # 条件：由 force_vector_N 模长算出，非形变代理
+            "force_magnitude": True,  # 条件：由 force_vector_N 的 z 分量算出（非模长）
             "force_vector": True,  # 条件：pkl 含 force_vector_N 时产出 3D 力
             "torque_vector": False,
             "slip_event": True,  # 图像梯度角方差代理，非物理滑移检测
@@ -516,9 +639,20 @@ class GelSightAdapter(BaseAdapter):
             # 计算置信度
             confidence = self._compute_confidence(fi, tlabel_v2)
 
+            # 这一帧的触觉图像是否真的解码成功。图像缺失时 slip_event
+            # 在 extract_schema 里已经置 None，这里记下原因供 V3 声明用。
+            _image_ok = diff_img is not None and getattr(diff_img, "size", 0) > 0
+
             sensor_specific = {
+                "image_decoded": _image_ok,
                 "force_vector_N": [round(float(forces[i][j]), 4) for j in range(3)],
                 "slip_label": fi["is_slip"],
+                # v3.0：contact_centroid 因为转不了 mm 而置 null（TL-5.2-7），
+                # 但归一化坐标本身有信息价值，留在这里并标明单位。
+                "centroid_normalized_2d": [
+                    round(float(centroid_x), 4), round(float(centroid_y), 4)
+                ],
+                "centroid_normalized_unit": "fraction of sensor width/height (0-1), not mm",
             }
             if poses is not None and i < len(poses):
                 sensor_specific["pose"] = [round(float(poses[i][j]), 4) for j in range(len(poses[i]))]
@@ -555,6 +689,11 @@ class GelSightAdapter(BaseAdapter):
                     "namespace": "image_intensity",
                 }
 
+            # V3 field_status：图像没解码成功 → 滑移看不到，不是「没滑移」。
+            _v3_status = {}
+            if not _image_ok:
+                _v3_status["slip_event"] = "not_acquired"
+
             frame = TLabelFrame(
                 frame_idx=gidx,
                 timestamp_s=round(gidx / sample_rate, 4),  # 修复: 用实际采样率替代硬编码 30.0
@@ -563,6 +702,7 @@ class GelSightAdapter(BaseAdapter):
                 confidence=confidence,
                 sensor_specific=sensor_specific,
                 image=img,  # v0.12: 保留原始图像用于可视化
+                v3_field_status=_v3_status,
             )
             tlabel_frames.append(frame)
             # 更新prev状态
@@ -600,6 +740,9 @@ class GelSightAdapter(BaseAdapter):
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
             sensor_id="gelsight_main",  # 默认传感器ID，用户可覆盖
+            # v3.0：来源声明与坐标系随数据走，桥接层自动读取
+            field_provenance=self.get_field_provenance(),
+            frames_of_reference=self.get_frames_of_reference(),
         )
 
     def detect_image_shape(self, file_path: Optional[str] = None):

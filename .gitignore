@@ -60,3 +60,6 @@ paper/*.out
 paper/*.bbl
 paper/*.blg
 paper/*.synctex.gz
+
+# 真实数据集小样（本地验证用，含第三方许可数据，不入库）
+.samples/

@@ -5,11 +5,12 @@ Source: GeWu-Lab AnyTouch (ICLR 2025)
 Download: HuggingFace xxuan01/TacQuad or hyper.ai
 Dataset: 72,606 contact frames, 4 sensors (GelSight Mini, DIGIT, DuraGel, Tac3D)
 
-Directory structure:
+Directory structure（2026-12-03 在真实 63GB 分卷上核对过，帧数为逐个 CSV 实测）:
     tactile_datasets/tacquad/
-    +-- contact_indoor.csv        # fine-grained subset metadata
-    +-- contact_outdoor.csv       # coarse-grained subset metadata
-    +-- data_indoor/{item}/       # fine-grained data
+    +-- contact_fine.csv          # 精细时空对齐子集（30 items / 17,524 帧）
+    +-- contact_indoor.csv        # 粗糙空间对齐·室内（101 items / 36,492 帧）
+    +-- contact_outdoor.csv       # 粗糙空间对齐·室外（50 items / 18,590 帧）
+    +-- data_fine/{item}/         # 精细子集数据
     |   +-- gelsight/0.png,1.png,...
     |   +-- digit/0.png,1.png,...
     |   +-- duragel/0.png,1.png,...
@@ -17,10 +18,29 @@ Directory structure:
     |   +-- img_digit/...
     |   +-- img_duragel/...
     |   +-- [tac3d/0.npy,...]     # [optional] Tac3D force field
-    +-- data_outdoor/{item}/      # coarse-grained data (same structure)
+    +-- data_indoor/{item}/       # 粗糙·室内（结构同上）
+    +-- data_outdoor/{item}/      # 粗糙·室外（结构同上）
 
-CSV format: 7 fields - item_name, gelsight_start, gelsight_end,
-            digit_start, digit_end, duragel_start, duragel_end (inclusive)
+    子集归属（与 README 口径一致，已实测）：
+      fine   = 17,524 帧，四个传感器压同一位置同速度，做过时空精细对齐；
+      coarse = indoor 36,492 + outdoor 18,590 = 55,082 帧，只保证空间对齐，
+               时间不对齐。
+    合计 72,606 帧，与本文件开头和 README 的数字一致。
+
+    ⚠ 旧版本这里把 indoor 标成 fine-grained、outdoor 标成 coarse-grained，
+      并且完全没有 data_fine / contact_fine.csv —— 漏掉 17,524 帧（24%），
+      漏掉的恰好是唯一做过跨传感器精细对齐的子集。
+
+CSV format: 8 fields - item_name, gelsight_start, gelsight_end,
+            digit_start, digit_end, duragel_start, duragel_end (inclusive),
+            text_description
+            第 8 列是自然语言触觉描述（每行一整段），是 TacQuad 的核心卖点
+            之一，保留在 frame.sensor_specific["text_description"]。
+            start/end 都是闭区间；某传感器缺失时写 0,-1
+            （实测 data_indoor/plastic_bottle 没有 duragel 目录，CSV 就是 0,-1）。
+
+分辨率实测（PIL 读真实文件，PIL size 是 宽x高）：GelSight Mini 240x320
+（宽 240、高 320，竖图）、DIGIT 640x480、DuraGel 640x480，均 RGB。
 
 Sensor codes: 0=GelSight, 1=DIGIT, 2=GelSlim, 3=GelSight Mini, 4=DuraGel
 TacQuad uses: 1(DIGIT), 3(GelSight Mini), 4(DuraGel)
@@ -232,6 +252,10 @@ def _extract_tlabel_v2(diff_img, is_contact, prev_diff_img=None,
         )) / gray.shape[1]
     else:
         centroid_x = 0.5
+    # v3.0：y 分量。此前只算了 x，y 在出口处被硬编码成常数，二维位置退化成
+    # 一维。图像有行维度，y 是能算的，只是模板里漏了。
+    row_sums = np.sum(np.abs(gray), axis=1)
+    centroid_y = float(np.average(np.arange(gray.shape[0]), weights=row_sums)) / gray.shape[0] if row_sums.sum() > 0 else 0.5
 
     nf_mag, nf_var = _compute_normal_field(diff_img)
     sf_mag, sf_dir = _compute_shear_field(diff_img)
@@ -259,6 +283,7 @@ def _extract_tlabel_v2(diff_img, is_contact, prev_diff_img=None,
         "edge_density": round(edge_d, 4),
         "contact_area": round(contact_a, 4),
         "centroid_x": round(centroid_x, 4),
+        "centroid_y": round(centroid_y, 4),
         "normal_field_magnitude": round(nf_mag, 4),
         "normal_field_variance": round(nf_var, 4),
         "shear_field_magnitude": round(sf_mag, 4),
@@ -348,6 +373,76 @@ class TacQuadAdapter(BaseAdapter):
     def supported_extensions(self):
         return [".csv"]
 
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: TacQuad 是四路视觉触觉：图像 → 背景减除 → 梯度/光流统计量。没有可靠
+    #: 力测量（force 相关字段恒 None），也没有物理尺寸（质心置 null）。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact 由上游 is_contact 传入，本适配器只做 >0.5 的布尔化。
+        "contact": {
+            "type": "externally_supplied",
+            "source_id": "tacquad/is_contact",
+        },
+        # slip_event 是图像梯度角方差代理（与 gelsight 同一套方法）。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["diff_image"],
+            "method_id": "tacquad_slip_gradient_angle_variance",
+            "method_params": {"divisor": 100.0, "bool_threshold": 0.5},
+        },
+    }
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """两个字段的来源。质心/力/形变恒 None，不写条目。"""
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    #
+    # 注意 `tac3d_shape`：Tac3D 子集里真有 20×20×3 的力场，但代码只取了
+    # z 分量的均值判接触（见 `_is_contact_frame`），x/y 从未读过。原因是
+    # 缺三样：轴定义、力的单位、坐标原点——数据集文档和代码注释里都没有。
+    # 所以这里只保留 shape，不放力值。等拿到 Tac3D 手册再开向量字段。
+    SENSOR_SPECIFIC_META = {
+        "centroid_normalized_2d": {"unit": "1",
+                "definition": "接触质心按图像宽高归一化的二维坐标 [0,1]²，不是 mm",
+                "method_id": "tacquad_image_centroid_normalized"},
+        "centroid_normalized_unit": {"unit": "1",
+                "definition": "上一键的坐标口径说明（说明性字符串，不是测量值）",
+                "method_id": "tacquad_unit_annotation"},
+        "item_name": {"unit": "1",
+                "definition": "TacQuad 数据集内的物体/条目名称",
+                "method_id": "tacquad_item_name"},
+        "subset": {"unit": "1",
+                "definition": "该帧所属的数据子集名称",
+                "method_id": "tacquad_subset_name"},
+        "sensor_name": {"unit": "1",
+                "definition": "该帧的传感器型号名（GelSight Mini / DIGIT / DuraGel / Tac3D）",
+                "method_id": "tacquad_sensor_name"},
+        "sensor_code": {"unit": "1",
+                "definition": "传感器在配置表里的数字代号",
+                "method_id": "tacquad_sensor_code"},
+        "frame_range": {"unit": "1",
+                "definition": "该条目在原始序列里的 [起, 止] 帧号",
+                "method_id": "tacquad_frame_range"},
+        "has_vision_pair": {"unit": "1",
+                "definition": "该条目是否有成对的视觉触觉图像（布尔，1=有）",
+                "method_id": "tacquad_vision_pair_presence"},
+        "has_tac3d": {"unit": "1",
+                "definition": "该帧是否有 Tac3D 力场数据（布尔，1=有）",
+                "method_id": "tacquad_tac3d_presence"},
+        "tac3d_shape": {"unit": "1",
+                "definition": "Tac3D 力场的张量形状（20×20×3，最后一维是三分量力）；"
+                              "只记形状不记值——缺轴定义与单位，力值不能当物理量用",
+                "method_id": "tacquad_tac3d_field_shape"},
+        "text_description": {"unit": "1",
+                "definition": "数据集自带的人工触觉文字描述（TacQuad 核心资产之一）",
+                "method_id": "tacquad_human_text_annotation",
+                "namespace": "tacquad_annotation"},
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        return self.SENSOR_SPECIFIC_META
+
     def extract_schema(self, raw_frame_data) -> TLabelSchemaV2:
         """将原始数据帧转换为 TLabel Schema V2（14维）
 
@@ -389,11 +484,15 @@ class TacQuadAdapter(BaseAdapter):
         """
         contact = float(tlabel_v2["contact"]) > 0.5
         centroid_x = tlabel_v2.get("centroid_x", 0.5)
+        centroid_y = tlabel_v2.get("centroid_y", 0.5)
         is_slip = float(tlabel_v2["slip_event"]) > 0.5
 
         return TLabelSchemaV2(
             contact=contact,
-            contact_centroid=[float(centroid_x), 0.5] if contact else None,
+            # v3.0：TL-5.2-2 要求毫米，这里只有 0-1 归一化坐标且没有物理尺寸，
+            # 转不了 mm。TL-5.2-7 规定转不了必须置 null。原实现是
+            # [centroid_x, 0.5] —— y 硬编码，二维退化成一维。
+            contact_centroid=None,
             contact_region=None,
             force_magnitude=None,  # L1: 无可靠力测量
             force_vector=None,     # L1: 无3D力
@@ -418,7 +517,8 @@ class TacQuadAdapter(BaseAdapter):
         """
         return {
             "contact": True,
-            "contact_centroid": True,
+            # v3.0：False。只有归一化坐标，转不了 mm（TL-5.2-2 / TL-5.2-7）
+            "contact_centroid": False,
             "contact_region": False,
             "force_magnitude": False,  # L1：无可靠力测量，帧内恒 null
             "force_vector": False,
@@ -460,7 +560,10 @@ class TacQuadAdapter(BaseAdapter):
             file_path: Dataset root directory path
             trajectory_id: Specific item index (optional, None=all)
             sensor: Sensor name ('gelsight'/'digit'/'duragel'/'all')
-            subset: Subset ('indoor'/'outdoor'/'both')
+            subset: 子集。'fine' 精细时空对齐（17,524 帧）；
+                'indoor' 粗糙·室内（36,492 帧）；'outdoor' 粗糙·室外（18,590 帧）；
+                'both' = indoor + outdoor（粗糙子集合计 55,082 帧，保持旧语义）；
+                'all' = fine + indoor + outdoor（全部 72,606 帧）
             max_items: Max items to load (None=all)
             skip_transition: Skip first N frames per item (cross_dataset uses 3)
             **kwargs: Reserved for extensions
@@ -534,6 +637,10 @@ class TacQuadAdapter(BaseAdapter):
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
             sensor_id=sensor,
+            field_provenance=self.get_field_provenance(),
+            # v3.0：sensor_specific 元数据随数据走，桥接层按它把裸值
+            # 包装成 TL-9.5-3 要求的五键结构。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )
 
     # ======================== Internal Methods ========================
@@ -542,9 +649,10 @@ class TacQuadAdapter(BaseAdapter):
         """Resolve dataset root directory"""
         p = Path(file_path)
 
-        if (p / "contact_indoor.csv").exists() or (p / "contact_outdoor.csv").exists():
+        _csvs = ("contact_fine.csv", "contact_indoor.csv", "contact_outdoor.csv")
+        if any((p / c).exists() for c in _csvs):
             return p
-        if (p / "tacquad" / "contact_indoor.csv").exists():
+        if any((p / "tacquad" / c).exists() for c in _csvs):
             return p / "tacquad"
         if (p / "data_indoor").exists() or (p / "data_outdoor").exists():
             return p
@@ -572,9 +680,14 @@ class TacQuadAdapter(BaseAdapter):
         """Load CSV metadata, returns List of (subset_name, row) tuples"""
         csv_rows = []
         subsets_to_load = []
-        if subset in ("indoor", "both"):
+        # v3.0：补 fine 子集。旧实现只读 indoor/outdoor，把 17,524 帧
+        # （24%，而且是唯一做过跨传感器时空精细对齐的子集）整个漏掉。
+        # both 保持原语义（粗糙子集 = indoor + outdoor），all 才是三个都读。
+        if subset in ("fine", "all"):
+            subsets_to_load.append(("fine", root / "contact_fine.csv"))
+        if subset in ("indoor", "both", "all"):
             subsets_to_load.append(("indoor", root / "contact_indoor.csv"))
-        if subset in ("outdoor", "both"):
+        if subset in ("outdoor", "both", "all"):
             subsets_to_load.append(("outdoor", root / "contact_outdoor.csv"))
 
         for subset_name, csv_path in subsets_to_load:
@@ -601,11 +714,12 @@ class TacQuadAdapter(BaseAdapter):
         """
         subset_name, row = row_tuple
         item_name = row[0]
+        # 第 8 列是自然语言触觉描述，旧实现整列丢弃。CSV 是 8 列（实测），
+        # 旧 docstring 写 7 列是错的。
+        text_desc = row[7].strip() if len(row) > 7 else None
 
-        if subset_name == "indoor":
-            data_dir = root / "data_indoor" / item_name
-        else:
-            data_dir = root / "data_outdoor" / item_name
+        # fine / indoor / outdoor 三种子集目录名一一对应
+        data_dir = root / f"data_{subset_name}" / item_name
 
         if not data_dir.exists():
             logger.warning(f"Data directory not found: {data_dir}")
@@ -725,6 +839,12 @@ class TacQuadAdapter(BaseAdapter):
                 )
 
                 sensor_specific = {
+                    # v3.0：contact_centroid 置 null 后，归一化二维坐标留在这里
+                    "centroid_normalized_2d": [
+                        round(float(tlabel_v2.get("centroid_x", 0.5)), 4),
+                        round(float(tlabel_v2.get("centroid_y", 0.5)), 4),
+                    ],
+                    "centroid_normalized_unit": "fraction of sensor width/height (0-1), not mm",
                     "item_name": item_name,
                     "subset": subset_name,
                     "sensor_name": sensor_name,
@@ -732,6 +852,8 @@ class TacQuadAdapter(BaseAdapter):
                     "frame_range": [start_frame, end_frame],
                     "has_vision_pair": vision_frame_count > 0,
                     "has_tac3d": tac3d_force is not None,
+                    # 数据集自带的人工触觉描述（TacQuad 核心资产之一）
+                    "text_description": text_desc,
                 }
                 if tac3d_force is not None:
                     sensor_specific["tac3d_shape"] = list(
@@ -749,6 +871,16 @@ class TacQuadAdapter(BaseAdapter):
                     manipulation_phase="idle",
                     confidence=confidence,
                     sensor_specific=sensor_specific,
+                )
+                # v3.0（TL-5.2-7）：换算不了 mm 的坐标 MAY 保留在 sensor_specific，
+                # 但 Schema 本身没有 sensor_specific 字段，下游只读 schema_v2 时
+                # 会看不到。所以 raw_sensor_values 再存一份，与 grabette 对齐。
+                frame.schema_v2.raw_sensor_values = dict(
+                    frame.schema_v2.raw_sensor_values or {},
+                    contact_centroid_normalized=list(
+                        sensor_specific["centroid_normalized_2d"]),
+                    contact_centroid_normalized_note=sensor_specific[
+                        "centroid_normalized_unit"],
                 )
                 frames.append(frame)
 
@@ -817,15 +949,21 @@ class TacQuadAdapter(BaseAdapter):
                 "items_loaded": stats["items_loaded"],
                 "tac3d_frames": stats["tac3d_loaded"],
             },
+            # 2026-12-03 逐个 CSV 数出来的，不是抄 README。
+            # 旧值把 fine 的数字当成 indoor、把 coarse 合计当成 outdoor，
+            # 两个都错（见文件头 docstring 的说明）。
             "dataset_info": {
-                "indoor_items": 25,
-                "indoor_touches": 30,
-                "indoor_frames": 17524,
-                "outdoor_items": 99,
-                "outdoor_touches": 151,
-                "outdoor_frames": 55082,
+                "fine_items": 30,
+                "fine_frames": 17524,
+                "coarse_indoor_items": 101,
+                "coarse_indoor_frames": 36492,
+                "coarse_outdoor_items": 50,
+                "coarse_outdoor_frames": 18590,
+                "coarse_total_items": 151,
+                "coarse_total_frames": 55082,
                 "total_frames": 72606,
                 "total_size_gb": 63.44,
+                "counts_verified_at": "2026-12-03",
             },
             "pyramid_reference": {
                 "framework": "Tactile Dynamic Pyramid",

@@ -23,7 +23,7 @@ SCHEMA_PATH = Path(__file__).parent.parent / "schema" / "tlabel-schema.json"
 
 def load_schema() -> dict:
     """Load the TLabel JSON schema."""
-    with open(SCHEMA_PATH) as f:
+    with open(SCHEMA_PATH, encoding="utf-8") as f:
         return json.load(f)
 
 
@@ -42,7 +42,7 @@ def validate_file(filepath: str, schema: dict) -> Tuple[bool, list]:
 
     errors = []
     try:
-        with open(filepath) as f:
+        with open(filepath, encoding="utf-8") as f:
             data = json.load(f)
     except json.JSONDecodeError as e:
         return False, [f"Invalid JSON: {e}"]

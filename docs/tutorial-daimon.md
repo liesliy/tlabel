@@ -97,21 +97,32 @@ data.review()
 ### 方式一：使用面板导出按钮（推荐）
 
 在交互面板底部，有三个醒目的导出按钮：
-- **💾 导出 JSON**（粉红色主按钮）：完整 TLabel Format v2
-- **📊 导出 CSV**（粉色边框按钮）：扁平表格格式
-- **🔬 导出 HDF5**（灰色边框按钮）：科研标准格式（需 Python API）
+- **💾 导出 V3 JSON**（粉红色主按钮）：完整的 TLabel v3.0 规范结构。
+  CSV / HDF5 两个按钮在 v3.0 已移除（产的是 V2 扁平结构）
 
 直接点击对应按钮即可下载！
 
 ### 方式二：使用 Python 代码
 
 ```python
+# 导出为 TLabel v3.0 规范结构 JSON（唯一出口）
 data.export("daimon_annotated.json")
-data.export("daimon_annotated.csv")
-data.export("daimon_annotated.hdf5")
+
+# 带上来源声明。不写的话，每个非 null 的核心字段都会报
+# VALUE_WITHOUT_PROVENANCE（TL-9.2-1）。
+data.export(
+    "daimon_annotated.json",
+    provenance={"type": "direct_measurement",
+                "sensor_or_channel_id": "dm_tac/0"},
+)
 ```
 
-> 💡 **提示**：HDF5 格式由于浏览器限制，需要通过 Python API 导出。JSON 和 CSV 可以直接在面板中点击下载。
+> ⚠️ **含 `slip_event` 的数据集不能用 `direct_measurement`**——滑移是判定出来的
+> 不是测出来的（TL-5.6-1）。这种情况改用 `derived_measurement` 或
+> `model_inference`，并给出 `method_id`。
+
+> 💡 **提示**：V2 的 CSV / HDF5 出口在 v3.0 已移除。扁平载体（TL-10.6）需要
+> 按 V3 的 8 个核心字段重新设计列，等这条设计落地再加回来。现在请用 JSON。
 
 ## 进阶技巧
 

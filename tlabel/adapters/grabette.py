@@ -21,11 +21,18 @@ Grabette 数据适配器 — 将 Grabette Tactile 数据集转换为 TLabelData 
   勉强满足 L2 的字段必填约束，但那是无量纲原始读数）。
   不填 0、不虚构单位——使用者若有标定系数，可自行换算。
 
-坐标说明:
-  contact_centroid 为归一化坐标 [x, y] ∈ [0,1]²（x=列方向, y=行方向）。
-  两个阵列尺寸不同（6×6 与 4×8），各自归一化后按受力大小加权合并。
-  数据集未文档化两个阵列的物理相对位置，故合并只做加权平均，不做空间拼接
-  ——这是适配器的建模约定，不是数据集的物理事实。
+坐标说明（v3.0 起 contact_centroid 恒为 None）:
+  V3 的 contact_centroid 单位是**毫米**（TL-5.2-2），且必须引用 dimension=2
+  的坐标系（TL-5.2-3）。Grabette 的 taxel 物理间距未公开（数据集与厂商文档
+  都没有），无法从归一化坐标换算成 mm。按 TL-5.2-7，换算不了就必须置 null，
+  不能把归一化值塞进 mm 字段。
+
+  归一化坐标 [x, y] ∈ [0,1]²（x=列方向, y=行方向）仍然计算，但只写进
+  raw_sensor_values["contact_centroid_normalized"] 和 frame.sensor_specific
+  ——TL-5.2-7 明文允许「像素坐标 MAY be preserved in sensor_specific」。
+  两个阵列尺寸不同（6×6 与 4×8），各自归一化后按受力大小加权合并；数据集
+  未文档化两阵列的物理相对位置，故只做加权平均、不做空间拼接 —— 这是适配器
+  的建模约定，不是数据集的物理事实。
 """
 
 import json
@@ -256,7 +263,8 @@ class GrabetteAdapter(DataAdapterBase):
     信号到 Schema 的映射：
       - 网格压力积分 → contact（总和超阈值）；积分值本身挂
         raw_sensor_values["pressure_integral"]，**不填 force_magnitude**
-      - 压力加权重心 → contact_centroid（双阵列分别归一化后按受力加权合并）
+      - 压力加权重心 → **不填 contact_centroid**（V3 要 mm，taxel 间距未知），
+        归一化值挂 raw_sensor_values["contact_centroid_normalized"]
       - 单指尖指腹 → contact_region 恒为 "palmar"（阵列内部九宫格位置另存
         sensor_specific["grid_region"]，不冒充解剖分区）
       - 帧间质心位移 / 压力突变 → slip_event、slip_velocity
@@ -300,14 +308,22 @@ class GrabetteAdapter(DataAdapterBase):
         """
         return {
             "contact": True,
-            "contact_centroid": True,
-            "contact_region": True,
+            # v3.0：False。V3 的 contact_centroid 单位是 mm，Grabette 的
+            # taxel 物理间距未公开，归一化坐标换算不了。按 TL-5.2-7 置 null。
+            # 归一化值保留在 raw_sensor_values["contact_centroid_normalized"]。
+            "contact_centroid": False,
+            # v3.0：False。单指尖传感器，contact_region 恒为同一值，
+            # 是结构事实而非测量（正本 E-07 点名批评的正是这种填法）
+            "contact_region": False,
             # P9/T0-11：压力积分是无量纲原始读数，不是牛顿值 → 不声明该能力
             "force_magnitude": False,
             "force_vector": False,     # 只有法向单轴，无切向分量
             "torque_vector": False,    # 无多轴力、无 taxel 物理间距
             "slip_event": True,
-            "slip_velocity": True,     # 归一化坐标/秒，非 mm/s（单位待 V3.0 规范）
+            # v3.0：False。TL-5.7-1 要求 mm/s，这里是归一化坐标/秒。同一个
+            # 换算障碍（taxel 间距未知）。原始值保留在
+            # raw_sensor_values["slip_velocity_normalized"]。
+            "slip_velocity": False,
             "manipulation_phase": True,
             "texture_class": False,    # 非视觉传感器
             # P9/T0-11：压力变化率不是形变 → 不声明该能力
@@ -354,6 +370,99 @@ class GrabetteAdapter(DataAdapterBase):
         }
 
     # ─── Schema 提取 ─────────────────────────────────────────────────────
+
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: Grabette 是双压力阵列（6×6 + 4×8）。所有值都是阵列原始读数（int16，
+    #: 未标定）的统计量，**没有牛顿换算**——所以 force 相关字段恒 None，
+    #: 不写条目。压力积分挂在 raw_sensor_values，单位注明无量纲。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact = 两阵列读数总和 > 阈值（默认 0.0，即「有任何非零读数」）。
+        # 默认阈值 0 意味着噪声也会被判成接触，实际使用时调用方通常要传
+        # 自己的 contact_threshold。
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["grid_1", "grid_2"],
+            "method_id": "grabette_total_pressure_threshold",
+            "method_params": {"default_threshold": 0.0, "unit": "raw_int16_sum"},
+        },
+        # slip_event = 归一化质心位移 > 0.05 或 压力总和相对变化 > 0.25。
+        # 质心在归一化网格坐标里算，位移也是归一化单位——不是 mm，所以
+        # 这个阈值没有物理量纲，换传感器分辨率就得重调。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["grid_1", "grid_2"],
+            "method_id": "grabette_slip_centroid_shift_or_pressure_rate",
+            "method_params": {
+                "shift_threshold_normalized": 0.05,
+                "pressure_rate_threshold": 0.25,
+                "combine": "or",
+            },
+        },
+    }
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """两个字段的来源。力/质心/速度恒 None（未标定、换算不了 mm），不写条目。"""
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    #
+    # Grabette 的关键事实：数据集**没有文档化**这两个 int16 网格的物理单位，
+    # 也没提供标定系数。所以 `sensor_N_total` / `sensor_N_peak` 的 unit 只能写
+    # "1"——它们是原始 ADC 计数，不是牛顿也不是帕斯卡。`raw_grid_*` 保留整块
+    # 网格，就是为了让下游拿到标定系数后能自己重算。
+    SENSOR_SPECIFIC_META = {
+        "task": {"unit": "1",
+                "definition": "数据集标注的任务名称字符串",
+                "method_id": "grabette_task_label"},
+        "episode_index": {"unit": "1",
+                "definition": "该帧所属 episode 的编号",
+                "method_id": "grabette_episode_index"},
+        "is_lost": {"unit": "1",
+                "definition": "数据集标注的「物体丢失」标志（布尔，1=丢失）",
+                "method_id": "grabette_lost_flag"},
+        "grid_region": {"unit": "1",
+                "definition": "接触质心落在阵列内部的哪个九宫格位置"
+                              "（如 top_left / middle_center）；这是阵列内部位置，"
+                              "不是手部解剖分区",
+                "method_id": "grabette_grid_partition_by_max_taxel"},
+        "contact_centroid_normalized": {"unit": "1",
+                "definition": "接触质心按网格宽高归一化的二维坐标 [0,1]²，不是 mm",
+                "method_id": "grabette_grid_centroid_normalized"},
+        "contact_centroid_normalized_note": {"unit": "1",
+                "definition": "上一键的坐标口径说明（说明性字符串，不是测量值）",
+                "method_id": "grabette_unit_annotation"},
+        "sensor_1_total": {"unit": "1",
+                "definition": "第一个压力网格（6×6）的读数总和，原始 int16 计数；"
+                              "数据集未提供标定系数，不是牛顿值",
+                "method_id": "grabette_grid1_sum_raw"},
+        "sensor_2_total": {"unit": "1",
+                "definition": "第二个压力网格（4×8）的读数总和，原始 int16 计数；"
+                              "数据集未提供标定系数，不是牛顿值",
+                "method_id": "grabette_grid2_sum_raw"},
+        "sensor_1_active_taxels": {"unit": "1",
+                "definition": "第一个网格中超过接触阈值的 taxel 个数",
+                "method_id": "grabette_grid1_active_count"},
+        "sensor_2_active_taxels": {"unit": "1",
+                "definition": "第二个网格中超过接触阈值的 taxel 个数",
+                "method_id": "grabette_grid2_active_count"},
+        "sensor_1_peak": {"unit": "1",
+                "definition": "第一个网格的峰值读数，原始 int16 计数",
+                "method_id": "grabette_grid1_peak_raw"},
+        "sensor_2_peak": {"unit": "1",
+                "definition": "第二个网格的峰值读数，原始 int16 计数",
+                "method_id": "grabette_grid2_peak_raw"},
+        "raw_grid_1": {"unit": "1",
+                "definition": "第一个压力网格的完整 int16 读数矩阵，原样保留；"
+                              "下游拿到标定系数后可自行换算",
+                "method_id": "grabette_grid1_raw_matrix"},
+        "raw_grid_2": {"unit": "1",
+                "definition": "第二个压力网格的完整 int16 读数矩阵，原样保留",
+                "method_id": "grabette_grid2_raw_matrix"},
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        return self.SENSOR_SPECIFIC_META
 
     def extract_schema(self, raw_frame_data: Dict[str, Any],
                        _stats_out: Optional[List[Dict[str, Any]]] = None
@@ -415,10 +524,24 @@ class GrabetteAdapter(DataAdapterBase):
                     if s["centroid"] is not None and s["total"] > 0.0]
         cx = sum(c[0] * w for c, w in weighted) / total
         cy = sum(c[1] * w for c, w in weighted) / total
-        schema.contact_centroid = [round(float(cx), 4), round(float(cy), 4)]
-        # 单指尖传感器，整个感应面都是指腹；阵列内部的九宫格位置写进
-        # sensor_specific["grid_region"]，不冒充解剖分区
-        schema.contact_region = "palmar"
+        # v3.0（TL-5.2-2/3/7）：contact_centroid 必须是 mm 且引用 dimension=2
+        # 坐标系。Grabette 的 taxel 物理间距没有公开资料，归一化坐标换算不了
+        # mm —— 换算不了就置 null，不填。归一化值原样保留在 raw_sensor_values，
+        # 下游若有标定数据可自行换算。
+        schema.contact_centroid = None
+        schema.raw_sensor_values["contact_centroid_normalized"] = [
+            round(float(cx), 4), round(float(cy), 4)
+        ]
+        schema.raw_sensor_values["contact_centroid_normalized_note"] = (
+            "normalized [0,1] grid coords (x=column, y=row); "
+            "NOT millimetres — taxel pitch unpublished, cannot convert"
+        )
+        # v3.0：置 None。"整个感应面都是指腹"是传感器的**结构事实**，不是
+        # 一次测量的结果。填 "palmar" 是恒真的，没有信息量，而且违反
+        # TL-6.2-2（不得把 contact_region 当成完整分类）——它会让下游以为
+        # "接触发生在指腹"是被测出来的。阵列内部的九宫格位置仍在
+        # sensor_specific["grid_region"]，那才是这一帧真实测到的位置信息。
+        schema.contact_region = None
 
         # slip / 形变：需要上一帧
         prev_centroid = raw_frame_data.get("prev_centroid")
@@ -442,8 +565,16 @@ class GrabetteAdapter(DataAdapterBase):
             if shift > shift_th or rel_pressure > press_th:
                 schema.slip_event = True
                 if dt > 0:
-                    # 归一化坐标/秒，不是 mm/s
-                    schema.slip_velocity = [round(dx / dt, 4), round(dy / dt, 4)]
+                    # v3.0（TL-5.7-1）：slip_velocity 必须是 mm/s。这里是
+                    # 归一化坐标/秒，同一个换算障碍（taxel 间距未知）→ 置 null。
+                    # 原始值保留，单位在 note 里写明，不冒充 mm/s。
+                    schema.slip_velocity = None
+                    schema.raw_sensor_values["slip_velocity_normalized"] = [
+                        round(dx / dt, 4), round(dy / dt, 4)
+                    ]
+                    schema.raw_sensor_values["slip_velocity_normalized_note"] = (
+                        "normalized grid-widths per second; NOT mm/s"
+                    )
 
         # confidence: 双阵列接触一致性 + 数据丢失标志
         if is_lost:
@@ -568,12 +699,16 @@ class GrabetteAdapter(DataAdapterBase):
                     "slip_pressure_threshold": slip_press_th,
                 }, _stats_out=stats_buf)
 
-                # 供下一帧用的状态
-                prev_centroid = schema.contact_centroid
+                # 供下一帧用的状态。v3.0：schema.contact_centroid 恒 None，
+                # 内部状态从 raw_sensor_values 取（归一化坐标仍要用来判滑移）。
+                prev_centroid = (schema.raw_sensor_values or {}).get(
+                    "contact_centroid_normalized")
                 # P9/T0-11：压力积分不再写进 force_magnitude，从 raw_sensor_values 取
                 prev_total = (schema.raw_sensor_values or {}).get("pressure_integral")
 
                 s1, s2 = stats_buf
+                _cn = (schema.raw_sensor_values or {}).get(
+                    "contact_centroid_normalized")
 
                 frame = TLabelFrame(
                     frame_idx=int(fi[k]),
@@ -587,8 +722,12 @@ class GrabetteAdapter(DataAdapterBase):
                         "is_lost": bool(lost[k]),
                         # 阵列内部九宫格位置（不是 Schema 的解剖区域）
                         "grid_region": (
-                            _grid_region(*schema.contact_centroid)
-                            if schema.contact_centroid else None
+                            _grid_region(*_cn) if _cn else None
+                        ),
+                        # TL-5.2-7：换算不了 mm 的坐标 MAY 保留在 sensor_specific
+                        "contact_centroid_normalized": _cn,
+                        "contact_centroid_normalized_note": (
+                            "normalized [0,1] grid coords, NOT mm"
                         ),
                         "sensor_1_total": round(s1["total"], 4),
                         "sensor_2_total": round(s2["total"], 4),
@@ -692,4 +831,8 @@ class GrabetteAdapter(DataAdapterBase):
                 "num_frames": meta.get("episode_info", {}).get("num_frames", 0),
                 "episode_index": meta.get("episode_info", {}).get("episode_index"),
             },
+            field_provenance=self.get_field_provenance(),
+            # v3.0：sensor_specific 元数据随数据走，桥接层按它把裸值
+            # 包装成 TL-9.5-3 要求的五键结构。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )

@@ -1,7 +1,11 @@
 """
 SharpaDex 数据适配器 — 将 SharpaDex v1.0 数据集转换为 TLabelData (Schema V2)
 
-数据来源: Sharpa-Robotics/SharpaDex-v1.0 (HuggingFace, CC-BY-4.0)
+数据来源: Sharpa-Robotics/SharpaDex-v1.0 (HuggingFace, CC-BY-NC-4.0)
+  ⚠ **License 是 CC-BY-NC-4.0，明确禁止商业使用**。旧版本这里写
+  CC-BY-4.0 是错的（HF 卡片与 README 都写 NC）。对商业产品是致命误读：
+  NC 意味着这份数据不能直接用于任何收费产品或服务。
+
   - LeRobot v2.1 与 v3.0 两套格式并存，路径模板由 ``meta/info.json`` 的
     ``data_path`` / ``video_path`` 决定，不硬编码目录结构
   - 顶层 59 个任务目录，每个任务下多个 ``season_XXX``，每个 season 是一份
@@ -25,34 +29,64 @@ SharpaDex 数据适配器 — 将 SharpaDex v1.0 数据集转换为 TLabelData (
   位置投影到世界系还需要手部几何与关节状态，数据集本身不提供该变换。
 
   因此本适配器：
-    - ``force_magnitude`` = 各指力矢量模长之和（N）。标量，不受坐标系
-      旋转影响，可以跨指相加
-    - ``force_vector`` / ``torque_vector`` = **受力最大那根手指**的
-      [Fx,Fy,Fz] / [Tx,Ty,Tz]，在该指的局部系下。``sensor_specific`` 里用
-      ``force_vector_finger`` / ``force_vector_frame`` 标明是哪根手指、
-      在哪个坐标系，不冒充整手合力
+    - ``force_magnitude``（V3 桥接后叫 ``normal_force``）与
+      ``force_vector`` / ``torque_vector`` **全部锚定同一根手指**——受力
+      最大的那指：前者是该指法向分量 |fz|（指尖传感器 z 轴为法向轴），
+      后两者是该指 [Fx,Fy,Fz] / [Tx,Ty,Tz]，在该指局部系下。
+      三者同指同系，TL-5.3-3 的 |F·n| 复算能直接对上。
+      ``sensor_specific`` 里用 ``force_vector_finger`` /
+      ``force_vector_frame`` 标明是哪根手指、在哪个坐标系
+    - 整手汇总（各指模长之和 ``total_force_norm_N`` / 各指 |fz| 之和
+      ``total_normal_force_N``）在 ``sensor_specific`` 里，键名写明是求和，
+      不会被误当成单点力
     - **不把 10 指的矢量直接相加**：那需要先做坐标变换，直接相加得到的
       合力方向是错的
 
-坐标说明:
+坐标与语义整改（v3.0，2026-12-03 在真实 60 维数据上核对过）:
 
-  ``contact_centroid`` 用的是**手指序位空间**（finger-ordinal space），
-  不是手部或世界坐标。10 根手指排在 2×5 的虚拟网格上：
-  x = thumb 0.1 / index 0.3 / middle 0.5 / ring 0.7 / little 0.9，
-  y = left 0.25 / right 0.75，按各指力模长加权。
+  ``contact_centroid`` / ``slip_velocity`` / ``object_deformation`` 三个字段
+  **不再填进 Schema**，一律 null，原值移到 ``sensor_specific``：
 
-  这是适配器的建模约定，不是数据集的物理事实。``sensor_specific`` 里的
-  ``contact_centroid_space = "finger_ordinal"`` 显式标注了这一点，
-  下游若需要真实空间坐标，应结合 URDF 与关节状态自行投影。
+  | 字段 | 旧填法 | 为什么不合法 |
+  |---|---|---|
+  | ``contact_centroid`` | 手指序位空间 0-1 加权位置 | TL-5.2-2 要求 mm。序位空间无量纲；从归一化坐标到感测面毫米之间隔着「成像圆直径 vs 画布宽度」的比例，没有标定就不知道，换算不了（TL-5.2-7 允许置 null with unsupported） |
+  | ``slip_velocity`` | 序位空间/秒 | TL-5.7-1 要求 mm/s；TL-5.7-3 要求「物体相对传感器表面的运动」，质心在序位空间的位移不是这个 |
+  | ``object_deformation`` | 力变化率 / 弹性体像素变化比例 | TL-6.4-1「传感器弹性体的形变不是物体形变」；TL-6.4-2 要求记为 sensor_specific 派生特征。用力变化率填形变正是正本 E-07 点名批评 paxini 的同款错误 |
+
+  旧版本三个都声明 ``capabilities = True``，违反 TL-7.1-3——能力声明
+  断言的是「能产出符合字段语义定义的值」，不是「能算出一个数」。
+
+  序位空间的约定（保留在 ``sensor_specific``）：10 根手指排在 2×5 虚拟
+  网格上，x = thumb 0.1 / index 0.3 / middle 0.5 / ring 0.7 / little 0.9，
+  y = left 0.25 / right 0.75，按各指力模长加权。这是适配器的建模约定，
+  不是数据集的物理事实。
 
 Compliance Level:
 
-  有接触帧 L3（contact / centroid / region / force_magnitude /
-  force_vector / torque_vector / slip / phase / deformation / confidence），
+  有接触帧 L3（contact / force_magnitude / force_vector / torque_vector /
+  slip_event / manipulation_phase / confidence），
   无接触帧 L1（L2 及以上的定义要求 force_magnitude 非 None，无接触帧没有
-  力可报，不能挂高等级）。``texture_class`` 需要 ``tactile_raw`` 视频，
-  本版本尚未实现，恒为 None；``temperature`` 数据集没有温度传感器，
-  恒为 None。
+  力可报，不能挂高等级）。
+
+  确定不支持的六个（capabilities 为 False）：上面三个语义不符的，
+  加 ``contact_region``（指尖是结构事实不是测量，TL-6.2-2 / E-07）、
+  ``texture_class``（图像证据只反映形变区域，不反映表面材质）、
+  ``temperature``（数据集没有温度传感器）。
+
+真实数据里另外记下的事实（不是本适配器的问题，但下游必须知道）:
+
+  - ``observation.state.tcp`` 24 维里 6-11 / 18-23 共 12 维（左右臂 TCP
+    力/力矩）在实测 12/12 episode 里**恒零**。README 说「always 0」，
+    stats.json 证实。这正是 LeRobot #4469 争的「unavailable 存 0.0 污染
+    stats 均值方差」的活案例。
+  - ``action`` 第 23 维（left_hand_j16 = ring_DIP）12/12 episode 恒零，
+    第 18 维（left_hand_j11 = middle_PIP）8/12 恒零；而
+    ``observation.state`` 对应维**在动**。左手这两个关节状态在动、动作
+    指令恒 0，直接拿 action 训练会学到错的东西。
+  - ``observation.state.joint_torque`` 除 README 说的躯干 58-64 恒零外，
+    第 23 维在 4/12 episode 也恒零。
+  - ``observation.images.tactile_deform`` 在实测 episode 里全黑
+    （mean=0.000 / std=0.004），是空占位视频，只有 ``tactile_raw`` 可用。
 """
 
 import json
@@ -100,6 +134,33 @@ _SHARPA_CONTACT_THRESHOLD_N = 0.5
 # 滑移阈值：手指序位空间的质心位移 / 力模长和的相对变化
 _SHARPA_SLIP_SHIFT_DEFAULT = 0.05
 _SHARPA_SLIP_FORCE_DEFAULT = 0.25
+
+# 数据集级硬事实。2026-12-03 在真实数据上核对：
+#   - HF 卡片与 README 都写 CC-BY-NC-4.0（**禁商用**），旧 docstring
+#     写 CC-BY-4.0 是错的
+#   - episodes / frames 来自 README 的 59 任务清单逐行相加
+#   - v2.1 与 v3.0 是同一批演示的两份导出，**不能相加**
+_SHARPA_DATASET_INFO: Dict[str, Any] = {
+    "tasks": 59,
+    "seasons": 495,
+    "episodes": 28993,
+    "frames": 32396172,
+    "fps": 30,
+    "hours": 300.0,
+    "video_streams": 6,
+    "tactile_dims": 60,
+    "joint_state_dims": 65,
+    "tcp_dims": 24,
+    "language_segments": 224087,
+    "license": "CC-BY-NC-4.0",
+    "commercial_use": False,
+    "formats": ["lerobot_v2.1", "lerobot_v3.0"],
+    "counts_verified_at": "2026-12-03",
+    "note": (
+        "v2.1 与 v3.0 是同一批演示的两份导出，"
+        "规模必须报 28,993 episodes / 32,396,172 frames，不能相加"
+    ),
+}
 
 # 标注里的 task_skill → Schema 的 manipulation_phase
 # 未命中的 skill 按接触状态落到 hold / pre_contact
@@ -350,9 +411,27 @@ def _resolve_dataset_root(file_path: Path) -> Path:
         cand = p / sub
         if (cand / "meta" / "info.json").is_file():
             return cand
+    # 传进来的是仓库根（59 个 task 目录平铺）。不能自动挑一个——挑哪个
+    # 都是猜。把候选列出来，让调用方明确指定。
+    tasks: List[str] = []
+    if p.is_dir():
+        for d in sorted(p.iterdir()):
+            if not d.is_dir():
+                continue
+            if any(s.is_dir() and s.name.startswith("season_")
+                   for s in d.iterdir()):
+                tasks.append(d.name)
+    hint = ""
+    if tasks:
+        shown = tasks[:5]
+        hint = (f"\n检测到 {len(tasks)} 个任务目录，这是仓库根，不能直接加载。"
+                f"\n请指到具体 season，例如："
+                f"{p.name}/{shown[0]}/<season_XXX>"
+                f"\n可选任务（前 5 个）：{', '.join(shown)}")
     raise FileNotFoundError(
         f"{p} 下找不到 meta/info.json。\n"
         f"应指向 <task>/season_XXX/lerobot_v2.1（或 lerobot_v3.0）目录。"
+        f"{hint}"
     )
 
 
@@ -590,16 +669,24 @@ class SharpaDexAdapter(DataAdapterBase):
         """
         return {
             "contact": True,
-            "contact_centroid": True,
-            "contact_region": True,
-            "force_magnitude": True,   # N，各指力模长之和
+            # v3.0：False。序位空间 0-1 不是 mm，换算不了（TL-5.2-2 /
+            # TL-5.2-7）。坐标留在 sensor_specific。
+            "contact_centroid": False,
+            # v3.0：False。指尖传感器，contact_region 恒为同一值，
+            # 是结构事实而非测量（正本 E-07 点名批评的正是这种填法）
+            "contact_region": False,
+            "force_magnitude": True,   # N，受力最大那指的法向分量 |fz|
             "force_vector": True,      # N，最大受力指的局部系矢量
             "torque_vector": True,     # N·m，同一指的局部系力矩
-            "slip_event": True,
-            "slip_velocity": True,     # 手指序位空间/秒
+            "slip_event": True,        # 推断，TL-5.6-1 要求标 model_inference
+            # v3.0：False。序位空间/秒不是 mm/s，也不是「物体相对传感器
+            # 表面的运动」（TL-5.7-1 / TL-5.7-3）。值留在 sensor_specific。
+            "slip_velocity": False,
             "manipulation_phase": True,
             "texture_class": False,
-            "object_deformation": True,  # 无量纲力变化率
+            # v3.0：False。弹性体形变不是物体形变（TL-6.4-1），
+            # 力变化率填形变是 E-07 点名批评的同款错误。
+            "object_deformation": False,
             "temperature": False,
             "confidence": True,
         }
@@ -637,6 +724,100 @@ class SharpaDexAdapter(DataAdapterBase):
                 "(https://huggingface.co/datasets/Sharpa-Robotics/SharpaDex-v1.0)"
             ),
         }
+
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: SharpaDex 是灵巧手：每只手 5 指 × 6 轴（fx/fy/fz/tx/ty/tz），整帧
+    #: 60 维。所有力/力矩字段都是从这 60 维里按 `groups` 分组取出来的，
+    #: 没有二次标定——但「分组求和」仍然是派生，不是直读。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact = 各指力矢量模长之和 > 0.5 N。用模长判「有没有接触」是
+        # 合理的：这个用途只关心合力量级，不需要法向语义（TL-5.3-2 约束
+        # 的是 normal_force 这个字段，不是接触判定）。
+        # 阈值 0.5 N 是实测选的：空手阶段 0.03~0.09 N，抓取阶段 13~25 N，
+        # 中间没有歧义区间。
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["tactile_60d"],
+            "method_id": "sharpadex_total_force_norm_threshold",
+            "method_params": {"threshold_N": 0.5, "statistic": "sum_of_per_finger_norms"},
+        },
+        # force_vector = 受力最大那一指的 [fx, fy, fz]（原始读数，未换算）。
+        # 选「最大指」是为了给下游一个代表性接触点，不是合力。
+        "force_vector": {
+            "type": "derived_measurement",
+            "input_refs": ["tactile_60d"],
+            "method_id": "sharpadex_top_finger_force",
+            "method_params": {"selection": "max_per_finger_force_norm"},
+        },
+        # torque_vector = 同一指的 [tx, ty, tz]。
+        # TL-9.4-1：力矩必须声明参考点。这里填传感器自身原点——读数就是
+        # 该指传感器在其局部系下测到的力矩，没有做过移轴换算。
+        "torque_vector": {
+            "type": "derived_measurement",
+            "input_refs": ["tactile_60d"],
+            "method_id": "sharpadex_top_finger_torque",
+            "method_params": {"selection": "max_per_finger_force_norm"},
+            "reference_point": [0.0, 0.0, 0.0],
+        },
+        # normal_force = **受力最大那指**的法向分量 |fz|（不是模长，TL-5.3-2）。
+        #
+        # 和 force_vector 锚定同一根手指，所以 |F·n| 复算能直接对上
+        # （TL-5.3-3）。此前填的是各指 |fz| 之和——那是整手法向力，和单指
+        # force_vector 不在同一层级，复算必然失败（除非只有一指接触）。
+        #
+        # 为什么不把 force_vector 改成各指合力 Σf_i 去迁就求和：10 根手指
+        # 各有自己的局部系，相加要先做坐标变换，而数据集不提供手部几何与
+        # 关节状态（见模块 docstring）。硬相加得到的合力方向是错的。
+        #
+        # 整手汇总保留在 sensor_specific.total_normal_force_N。
+        "normal_force": {
+            "type": "derived_measurement",
+            "input_refs": ["tactile_60d"],
+            "method_id": "sharpadex_top_finger_abs_fz",
+            "method_params": {"selection": "max_per_finger_force_norm", "axis": "fz", "abs": True},
+            "normal_reference": "sensor_surface_nominal",
+        },
+        # slip_event = 质心序位位移 > 0.05 或 力模长和相对变化 > 0.25。
+        # 两条判据取「或」。TL-5.6-1 强制不能是 direct_measurement。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["tactile_60d", "contact_centroid_finger_ordinal"],
+            "method_id": "sharpadex_slip_centroid_shift_or_force_rate",
+            "method_params": {
+                "shift_threshold": 0.05,
+                "force_rate_threshold": 0.25,
+                "combine": "or",
+            },
+        },
+    }
+
+    #: 坐标系声明（V3 TL-8.1-2）。force_vector / torque_vector 是「受力最大
+    #: 指」的局部系读数，z 轴为该指指尖传感器的法向轴。
+    #:
+    #: 只声明 3D。contact_centroid 恒 None（序位空间 0-1 不是 mm，已按
+    #: TL-5.2-7 置 null），不声明 2D 坐标系。
+    FRAMES_OF_REFERENCE: List[Dict[str, Any]] = [
+        {
+            "frame_id": "sharpadex_top_finger_local",
+            "dimension": 3,
+            "frame_type": "sensor_local",
+            "handedness": "right",
+            "axes": {
+                "x": "tangential_in_plane_1",
+                "y": "tangential_in_plane_2",
+                "z": "nominal_surface_normal",
+            },
+            "reference_object": "SharpaDex fingertip tactile sensor (top-loaded finger)",
+        },
+    ]
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """五个字段的来源。contact_centroid 恒 None，不写条目。"""
+        return self.FIELD_PROVENANCE
+
+    def get_frames_of_reference(self) -> List[Dict[str, Any]]:
+        return self.FRAMES_OF_REFERENCE
 
     # ─── Schema 提取 ─────────────────────────────────────────────────────
 
@@ -696,6 +877,16 @@ class SharpaDexAdapter(DataAdapterBase):
             })
 
         total = float(sum(v["force_norm"] for v in per_finger.values()))
+        # 内部辅助：iter_frames 判 slip 需要与 extract_schema 内部同量纲的
+        # total（各指力模长之和）和序位空间质心。旧实现让 iter_frames 拿
+        # schema.force_magnitude（各指 fz 绝对值之和）当 prev_total，与
+        # total 平均差 30%，rel_force 恒超阈值——实测 48.3% 的帧被误判
+        # 成滑移（正确的同量纲算法只有 6.3%）。
+        if _stats_out is not None:
+            _stats_out.append({
+                "total_force_norm": total,
+                "centroid_finger_ordinal": None,
+            })
         is_contact = bool(total > threshold)
 
         schema = TLabelSchemaV2(
@@ -712,14 +903,33 @@ class SharpaDexAdapter(DataAdapterBase):
             schema.confidence = 0.95
             return schema
 
-        # ── force_magnitude：各指模长之和（N） ──
-        schema.force_magnitude = round(total, 4)
-
-        # ── 受力最大的指：矢量与力矩取它的局部系 ──
+        # ── 力字段：全部锚定「受力最大的那一指」，保证 Schema 层自洽 ──
+        #
+        # TL-5.3-2：法向力是 |F·n|，不是 ‖F‖（模长把切向分量也算进去）。
+        # TL-5.3-3：normal_force 必须能被 force_vector 复算出来。
+        #
+        # 所以这三个字段必须同指同系：
+        #   force_vector    = 该指 [fx, fy, fz]（局部系）
+        #   force_magnitude = |该指 fz|（V3 桥接后是 normal_force）
+        #   torque_vector   = 该指 [tx, ty, tz]
+        #
+        # 此前 force_magnitude 填的是各指 |fz| 之和——那是整手法向力，和
+        # 单指 force_vector 不在同一层级，TL-5.3-3 复算必然失败。
+        #
+        # 整手汇总不是丢掉了：各指模长之和 total_force_norm_N、各指 |fz|
+        # 之和 total_normal_force_N 都在 sensor_specific 里，键名写明是求和。
         top_key = max(per_finger, key=lambda k: per_finger[k]["force_norm"])
         top = per_finger[top_key]
-        schema.force_vector = [round(float(x), 4) for x in top["force"]]
+        _fv = [float(x) for x in top["force"]]
+        schema.force_vector = [round(x, 4) for x in _fv]
+        schema.force_magnitude = round(abs(_fv[2]), 4)
         schema.torque_vector = [round(float(x), 4) for x in top["torque"]]
+
+        if _stats_out is not None and len(_stats_out) > 1:
+            _stats_out[1]["total_force_norm_N"] = round(float(total), 4)
+            _stats_out[1]["total_normal_force_N"] = round(
+                float(sum(abs(v["force"][2]) for v in per_finger.values())), 4)
+            _stats_out[1]["force_reference_finger"] = [str(top_key[0]), str(top_key[1])]
 
         # ── contact_centroid：手指序位空间加权 ──
         wx = sum(_FINGER_X[f] * v["force_norm"]
@@ -728,10 +938,21 @@ class SharpaDexAdapter(DataAdapterBase):
                  for (h, f), v in per_finger.items())
         cx = wx / total
         cy = wy / total
-        schema.contact_centroid = [round(float(cx), 4), round(float(cy), 4)]
+        # v3.0（TL-5.2-2 / TL-5.2-7 / TL-7.1-3）：序位空间 0-1 不是 mm。
+        # 从归一化坐标到感测面毫米之间隔着「成像圆直径 vs 画布宽度」的
+        # 比例，没有标定就不知道，换算不了。置 null，坐标留在
+        # sensor_specific。声明 capabilities=True 却产出非 mm 值，违反
+        # TL-7.1-3（能力声明断言的是「能产出符合语义定义的值」）。
+        schema.contact_centroid = None
+        if _stats_out is not None and len(_stats_out) > 1:
+            _stats_out[1]["centroid_finger_ordinal"] = [
+                round(float(cx), 6), round(float(cy), 6)]
 
-        # 指尖接触，属"digital"分区；不是手掌（palmar）
-        schema.contact_region = "digital"
+        # v3.0：置 None。"指尖接触"是传感器的结构事实（这是指尖传感器），
+        # 不是一次测量的结果。填 "digital" 是恒真的，没有信息量，且违反
+        # TL-6.2-2（不得把 contact_region 当成完整分类）。真实测到的接触
+        # 位置在 contact_centroid 与 sensor_specific 的逐指分布里。
+        schema.contact_region = None
 
         # ── slip / 形变：需要上一帧 ──
         prev_centroid = raw_frame_data.get("prev_centroid")
@@ -744,8 +965,12 @@ class SharpaDexAdapter(DataAdapterBase):
                 total, float(prev_total), 1.0
             )
 
-            # object_deformation：无量纲力变化率（不是 mm）
-            schema.object_deformation = round(rel_force, 6)
+            # v3.0（TL-6.4-1 / TL-6.4-2）：力的相对变化率不是形变。
+            # 正本 E-07 点名批评 paxini_dataset 用 temporal_deform_rate
+            # 填形变，这里是同款错误。置 null，值作为派生特征留在
+            # sensor_specific。
+            if _stats_out is not None and len(_stats_out) > 1:
+                _stats_out[1]["force_change_ratio"] = round(rel_force, 6)
 
             shift_th = float(raw_frame_data.get(
                 "slip_shift_threshold", _SHARPA_SLIP_SHIFT_DEFAULT))
@@ -755,8 +980,12 @@ class SharpaDexAdapter(DataAdapterBase):
             if shift > shift_th or rel_force > force_th:
                 schema.slip_event = True
                 if dt > 0:
-                    # 手指序位空间/秒，不是 mm/s
-                    schema.slip_velocity = [round(dx / dt, 4), round(dy / dt, 4)]
+                    # v3.0（TL-5.7-1 / TL-5.7-3）：序位空间/秒不是 mm/s，
+                    # 质心在序位空间的位移也不是「物体相对传感器表面的
+                    # 运动」。置 null，值留在 sensor_specific。
+                    if _stats_out is not None and len(_stats_out) > 1:
+                        _stats_out[1]["slip_velocity_finger_ordinal"] = [
+                            round(dx / dt, 6), round(dy / dt, 6)]
 
         # ── confidence：参与接触的指数越多越可信 ──
         active_keys = [k for k, v in per_finger.items()
@@ -782,8 +1011,13 @@ class SharpaDexAdapter(DataAdapterBase):
             areas = [video_feats[k]["area"] for k in active_keys
                      if k in video_feats]
             if areas:
-                # 指尖表面发生灰度变化的像素比例，无量纲 ratio，不是 mm
-                schema.object_deformation = round(float(max(areas)), 4)
+                # 指尖弹性体表面发生灰度变化的像素比例。这是**传感器
+                # 弹性体的形变**，TL-6.4-1 明确排除在 object_deformation
+                # 之外（"Deformation of the sensor's elastomer is NOT
+                # object deformation"）。置 null，值留在 sensor_specific。
+                if _stats_out is not None and len(_stats_out) > 1:
+                    _stats_out[1]["elastomer_deformation_area_ratio"] = \
+                        round(float(max(areas)), 6)
 
         return schema
 
@@ -954,10 +1188,15 @@ class SharpaDexAdapter(DataAdapterBase):
 
                     slip_window.append(1 if schema.slip_event else 0)
 
-                    prev_centroid = schema.contact_centroid
-                    prev_total = schema.force_magnitude
-
                     per_finger = stats_buf[0]
+                    aux = stats_buf[1] if len(stats_buf) > 1 else {}
+
+                    # 与 extract_schema 内部判 slip 的变量同量纲：都是
+                    # 「各指力模长之和」与「序位空间加权质心」。不能取
+                    # schema.force_magnitude（现在只是单指 |fz|，与整手
+                    # 量级差一个数量级，会让 rel_force 恒超阈值）。
+                    prev_centroid = aux.get("centroid_finger_ordinal")
+                    prev_total = aux.get("total_force_norm")
                     prev_active_keys = [kk for kk, vv in per_finger.items()
                                         if vv["force_norm"] > contact_threshold]
                     top_finger = max(per_finger,
@@ -982,8 +1221,32 @@ class SharpaDexAdapter(DataAdapterBase):
                                 ep_col[k] if ep_col is not None else target_ep),
                             "subtask_index": int(
                                 st_col[k] if st_col is not None else -1),
-                            # 手指序位空间，不是物理坐标
+                            # 手指序位空间，不是物理坐标。
+                            # Schema 里 contact_centroid 恒 null（TL-5.2-7），
+                            # 真值在这里。
                             "contact_centroid_space": "finger_ordinal",
+                            "contact_centroid_finger_ordinal": aux.get(
+                                "centroid_finger_ordinal"),
+                            "contact_centroid_unit": (
+                                "finger_ordinal (0-1), not mm"),
+                            "slip_velocity_finger_ordinal": aux.get(
+                                "slip_velocity_finger_ordinal"),
+                            "slip_velocity_unit": (
+                                "finger_ordinal/s, not mm/s"),
+                            "force_change_ratio": aux.get(
+                                "force_change_ratio"),
+                            "elastomer_deformation_area_ratio": aux.get(
+                                "elastomer_deformation_area_ratio"),
+                            # object_deformation 在 Schema 里恒 null，这里
+                            # 标明 sensor_specific 里哪个是它的来源
+                            "object_deformation_source": (
+                                "elastomer_deformation_area_ratio"
+                                if aux.get(
+                                    "elastomer_deformation_area_ratio")
+                                is not None
+                                else ("force_change_ratio"
+                                      if aux.get("force_change_ratio")
+                                      is not None else None)),
                             # force_vector / torque_vector 属于哪根手指、哪个坐标系
                             "force_vector_finger": (
                                 f"{top_finger[0]}_{top_finger[1]}"),
@@ -1036,13 +1299,27 @@ class SharpaDexAdapter(DataAdapterBase):
                     "num_frames": num_frames_total,
                     "note": (
                         "力 N / 力矩 N·m，各自在 *_elastomer 局部坐标系；"
-                        "force_magnitude 为各指模长之和；"
+                        "force_magnitude 为受力最大那指的法向分量 |fz|；"
                         "contact_centroid 为手指序位空间"
                     ),
                 },
             }
             meta_out["episode_info"] = {
                 "source": "SharpaDex-v1.0",
+                "license": "CC-BY-NC-4.0",
+                # 数据集有 65D 关节状态 / 65D 动作 / 65D 力矩 / 24D TCP /
+                # 6 路视频，但本适配器只提取触觉那 60 维。不写清楚，下游
+                # 会以为 TLabel 已覆盖全模态。
+                "extracted_modalities": ["observation.tactile"],
+                "skipped_modalities": [
+                    "observation.state (65D joint state)",
+                    "action (65D)",
+                    "observation.state.joint_torque (65D)",
+                    "observation.state.tcp (24D, 12 维恒零)",
+                    "observation.state.tcp_pose (12D)",
+                    "action.tcp_pose (12D)",
+                    "observation.images.* (6 路视频)",
+                ],
                 "file": parquet_path.name,
                 "robot_type": info.get("robot_type", "robot"),
                 "episode_index": target_ep,
@@ -1053,6 +1330,7 @@ class SharpaDexAdapter(DataAdapterBase):
                 "num_segments": len(ep_segments),
                 "video": video_note,
                 "video_frames_used": video_frames_used,
+                "dataset_info": _SHARPA_DATASET_INFO,
             }
             meta_out["capabilities"] = self.get_capabilities()
 
@@ -1152,4 +1430,7 @@ class SharpaDexAdapter(DataAdapterBase):
                 "num_frames": meta.get("episode_info", {}).get("num_frames", 0),
                 "episode_index": meta.get("episode_info", {}).get("episode_index"),
             },
+            # v3.0：来源声明与坐标系随数据走，桥接层自动读取
+            field_provenance=self.get_field_provenance(),
+            frames_of_reference=self.get_frames_of_reference(),
         )

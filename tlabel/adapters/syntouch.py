@@ -464,16 +464,22 @@ class SynTouchBioTacAdapter(DataAdapterBase):
         """返回 BioTac 传感器在 Schema V2 下的能力声明"""
         return {
             "contact": True,
-            "contact_centroid": True,
+            # V3 的 contact_centroid 单位是 mm（TL-5.2-2）。电极位置是写死在
+            # 代码里的简化 19 电极布局（归一化坐标），不是标定出来的真实几何，
+            # 产出也是 [0,1]² 而非 mm。归一化值保留在
+            # sensor_specific.contact_centroid_normalized_2d。
+            "contact_centroid": False,
             "contact_region": True,
-            "force_magnitude": True,
+            # v3.0：False。压力偏移换算出的估计值无量纲，不是牛顿值（TL-5.3）
+            "force_magnitude": False,
             "force_vector": False,
             "torque_vector": False,
             "slip_event": True,
             "slip_velocity": False,
             "manipulation_phase": True,
             "texture_class": False,
-            "object_deformation": True,
+            # v3.0：False。阻抗变化之和单位是欧姆，不是毫米（TL-6.4）
+            "object_deformation": False,
             "temperature": True,
             "confidence": True,
             # 注意：compliance_level 是帧级元字段，不属于 capabilities 能力键
@@ -522,7 +528,94 @@ class SynTouchBioTacAdapter(DataAdapterBase):
 
     # ─── Schema 提取 ─────────────────────────────────────────────────────
 
-    def extract_schema(self, raw_frame_data: Dict[str, Any]) -> TLabelSchemaV2:
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: BioTac 有三类原始信号：19 电极阻抗、PDC（静态压力）、PAC（动态压力）、
+    #: 加上一个热敏电阻。接触/质心/滑移都是从这些信号派生的，只有温度是
+    #: 传感器直读。
+    #:
+    #: 力相关字段恒 None（PDC 偏移换算的估计值无量纲，不是牛顿值），不写条目。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact = |PDC - baseline_PDC| > threshold。threshold 默认是
+        # max(基线标准差 × 5, 0.1)，也可以由调用方传 contact_threshold 覆盖。
+        # 这是相对基线偏移的判据，不是绝对压力——换设备/换基线要重算。
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["pdc"],
+            "method_id": "syntouch_pdc_baseline_deviation_threshold",
+            "method_params": {
+                "threshold_rule": "max(5*std_baseline, 0.1)",
+                "overridable_by": "contact_threshold",
+            },
+        },
+        # contact_centroid = 19 电极阻抗变化量加权的位置均值
+        # （`_electrodes_to_centroid`）。权重是 |electrode - baseline|，
+        # 所以是 pressure_weighted，权重物理量是阻抗变化。
+        #
+        # 注意电极位置是**简化的固定布局**（19 个归一化坐标写死在代码里），
+        # 不是标定出来的真实电极几何；产出也是归一化 [0,1]² 而非 mm。
+        # 桥接后会被 FRAME_NOT_DECLARED 拦下——正确行为，不掩盖。
+        # slip_event = PAC 滑动窗口能量超过「全局均值 + 2σ」（`_detect_slip_from_pac`）。
+        # 原理是微滑移引起高频振动。阈值用全局统计量而不是局部，长序列里
+        # 能量分布不均时会偏保守。TL-5.6-1 强制不能是 direct_measurement。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["pac"],
+            "method_id": "syntouch_pac_window_energy_threshold",
+            "method_params": {"std_ratio": 2.0, "window": "max(3, n_frames//50)"},
+        },
+        # temperature 是热敏电阻直读，没有二次换算。BioTac 的 thermal 通道
+        # 测的是指尖内部温度（受接触物体热传导影响而变），不是物体温度，
+        # 所以 measurement_target = sensor_body 而不是 object。
+        "temperature": {
+            "type": "direct_measurement",
+            "sensor_or_channel_id": "syntouch_biotac/thermal_channel",
+            "measurement_target": "sensor_body",
+        },
+    }
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """四个字段的来源。力/形变恒 None，不写条目。"""
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    #
+    # 注意 impedance / pdc / pac 三个键的单位：BioTac 官方 SDK 给的是
+    # 原始 ADC 计数，不是欧姆也不是帕斯卡。标定系数在 SynTouch 的
+    # 出厂校准文件里，本适配器没读。所以这里如实写「原始计数」，
+    # 不写成 Ω / Pa —— 写成物理单位会让下游以为可以直接参与力学计算。
+    SENSOR_SPECIFIC_META = {
+        "impedance": {"unit": "1",
+                "definition": "19 个电极的阻抗原始读数数组（未应用出厂标定，"
+                              "不是欧姆值）；用于计算质心与形变代理",
+                "method_id": "syntouch_biotac_raw_impedance"},
+        "pdc": {"unit": "1",
+                "definition": "静态压力（DC 分量）原始读数，未应用出厂标定，"
+                              "不是帕斯卡",
+                "method_id": "syntouch_biotac_raw_pdc"},
+        "pac": {"unit": "1",
+                "definition": "动态压力（AC 分量）原始读数，未应用出厂标定，"
+                              "不是帕斯卡",
+                "method_id": "syntouch_biotac_raw_pac"},
+        "temperature": {"unit": "Cel",
+                "definition": "BioTac 热敏电阻（19 电极中心那个）读数，"
+                              "测的是传感器指尖本体温度，不是接触界面温度",
+                "method_id": "syntouch_biotac_thermistor"},
+        "contact_centroid_normalized_2d": {"unit": "1",
+                "definition": "19 电极阻抗变化加权质心，坐标系是代码里写死的"
+                              "简化电极布局（归一化 [0,1]²），不是标定的真实几何",
+                "method_id": "syntouch_biotac_electrode_centroid_normalized"},
+        "contact_centroid_normalized_2d_unit": {"unit": "1",
+                "definition": "上一键的坐标口径说明（说明性字符串，不是测量值）",
+                "method_id": "syntouch_biotac_unit_annotation"},
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        return self.SENSOR_SPECIFIC_META
+
+    def extract_schema(self, raw_frame_data: Dict[str, Any],
+                       sensor_specific: Optional[Dict[str, Any]] = None
+                       ) -> TLabelSchemaV2:
         """
         将单帧 BioTac 原始数据转换为 TLabel Schema V2
 
@@ -567,11 +660,18 @@ class SynTouchBioTacAdapter(DataAdapterBase):
                 schema.temperature = round(float(temperature), 2)
             return schema
 
-        # 1. contact_centroid（从阻抗电极分布计算）
-        if electrodes is not None and baseline_electrodes is not None:
+        # 1. contact_centroid：核心字段留 null，归一化坐标进 sensor_specific。
+        #
+        # 算出来的是 19 电极阻抗变化量加权的质心，但电极位置是写死在代码里的
+        # 简化布局（归一化坐标），不是标定出来的真实几何，产出也是 [0,1]²
+        # 而不是 mm。V3 要求 mm（TL-5.2-2）。capability 已声明 False。
+        if (electrodes is not None and baseline_electrodes is not None
+                and sensor_specific is not None):
             centroid = _electrodes_to_centroid(electrodes, baseline_electrodes)
             if centroid is not None:
-                schema.contact_centroid = centroid
+                sensor_specific["contact_centroid_normalized_2d"] = list(centroid)
+                sensor_specific["contact_centroid_normalized_2d_unit"] = (
+                    "1 (normalized simplified 19-electrode layout)")
 
         # 2. contact_region
         if electrodes is not None and baseline_electrodes is not None:
@@ -579,20 +679,21 @@ class SynTouchBioTacAdapter(DataAdapterBase):
                 electrodes, baseline_electrodes
             )
 
-        # 3. force_magnitude（从静态压力偏移估计）
-        # 缺 pdc / baseline_pdc，或算出来是 NaN，都是「未知」不是「零」；
-        # 只有两者都有值且差为 0，才是真实测得的零压力（P9 同型修正）
-        if pdc is None or baseline_pdc is None:
-            schema.force_magnitude = None
-        else:
-            force_mag = _pressure_to_force(pdc, baseline_pdc)
-            schema.force_magnitude = (None if force_mag is None or math.isnan(force_mag)
-                                      else force_mag)
+        # 3. force_magnitude: v3.0 起恒 None。
+        #
+        #    `_pressure_to_force` 的 docstring 自己写着返回「估计的法向力大小
+        #    （**无量纲**，L2精度）」，`_BIOTAC_PRESSURE_SCALE = 1.0` 的注释
+        #    也是「任意比例」。V3 的 normal_force 单位是 N（TL-5.3），
+        #    填无量纲数等于让下游把 PDC 偏移量当牛顿值。
+        #
+        #    原值仍在 sensor_specific.force_estimate_dimensionless。
+        schema.force_magnitude = None
 
-        # 4. object_deformation（从阻抗总变化估计）
-        if electrodes is not None and baseline_electrodes is not None:
-            deformation = float(np.sum(np.abs(electrodes - baseline_electrodes)))
-            schema.object_deformation = round(deformation, 4)
+        # 4. object_deformation: v3.0 起恒 None。
+        #    原值是 19 个电极阻抗变化之和 —— 单位是欧姆，不是毫米。
+        #    object_deformation 的语义是「物体被压下去多少」，单位 mm。
+        #    原值仍在 sensor_specific.impedance_change_sum。
+        schema.object_deformation = None
 
         # 5. manipulation_phase
         if phase is not None:
@@ -736,8 +837,6 @@ class SynTouchBioTacAdapter(DataAdapterBase):
                 "confidence": 0.85,
             }
 
-            schema = self.extract_schema(raw_frame)
-
             # 传感器特有数据（保留原始信号）
             sensor_specific = {
                 "impedance": [round(float(x), 4) for x in electrodes_i],
@@ -746,6 +845,10 @@ class SynTouchBioTacAdapter(DataAdapterBase):
             }
             if temp_i is not None:
                 sensor_specific["temperature"] = round(temp_i, 2)
+
+            # 先建 sensor_specific 再交给 extract_schema：归一化质心不是 V3
+            # 合规值（单位不对），但仍是适配器算出来的有用数据，放这里而不是丢掉。
+            schema = self.extract_schema(raw_frame, sensor_specific=sensor_specific)
 
             frame = TLabelFrame(
                 frame_idx=i,
@@ -796,4 +899,9 @@ class SynTouchBioTacAdapter(DataAdapterBase):
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
             sensor_id="syntouch_biotac_0",
+            # v3.0：来源声明随数据走，桥接层自动读取
+            field_provenance=self.get_field_provenance(),
+            # v3.0：sensor_specific 元数据随数据走，桥接层按它把裸值
+            # 包装成 TL-9.5-3 要求的五键结构。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )

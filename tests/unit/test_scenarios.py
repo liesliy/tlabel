@@ -83,7 +83,7 @@ class TestScenarioLoading:
         expected = {
             "gelsight_grasp": (["gelsight"], "L2"),
             "paxini_force_control": (["paxini_gen3"], "L2"),
-            "tashan_fingertip": (["tashan_ts_f_a"], "L3"),
+            "tashan_fingertip": (["tashan_ts_f_a"], "L2"),
             "xela_uskin": (["xela"], "L1"),
         }
         for sid, (adapters, level) in expected.items():

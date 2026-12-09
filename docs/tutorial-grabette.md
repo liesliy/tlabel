@@ -179,9 +179,18 @@ tlabel validate ep0.json
 ### Python API
 
 ```python
+# 导出为 TLabel v3.0 规范结构 JSON（唯一出口）
 data.export("grabette_annotated.json")
-data.export("grabette_annotated.csv")
+
+# 带上来源声明，否则每个非 null 核心字段都会报 VALUE_WITHOUT_PROVENANCE
+data.export(
+    "grabette_annotated.json",
+    provenance={"type": "direct_measurement",
+                "sensor_or_channel_id": "grabette/0"},
+)
 ```
+
+> 💡 **提示**：V2 的 CSV / HDF5 出口在 v3.0 已移除。
 
 ## 进阶技巧
 

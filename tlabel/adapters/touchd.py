@@ -10,11 +10,11 @@ ToucHD适配器 — 将AnyTouch2的ToucHD-Force数据转换为TLabelData
     ├── all_data_direction.json    ← 元数据(含image_id, Fx, Fy, Fz, action)
     ├── obj{N}_speed{S}.zip       ← 压缩包(需先解压)
     ├── obj{N}_speed{S}/
-    │   ├── digit/
-    │   │   ├── image_{id}_l.png
-    │   │   ├── image_{id}_r.png
-    │   │   └── ...
-    │   ├── biotip/
+    │   ├── digit/     image_{id}.png        ← 单路（实测）
+    │   ├── gelsight/  image_{id}.png        ← 单路（实测）
+    │   ├── duragel/   image_{id}.png        ← 单路（实测）
+    │   ├── biotip/    image_{id}_l.png
+    │   │              image_{id}_r.png      ← 双路，唯一带左右手后缀的传感器
     │   ├── gelsight/
     │   ├── duragel/
     │   └── dm/                   ← 双模态(无JSON映射，暂不支持)
@@ -34,7 +34,9 @@ JSON结构:
 传感器: digit, biotip, gelsight, duragel
 力标签: 3D接触力 (Fx, Fy, Fz)，按传感器归一化
 动作标签: press, slide等
-图片后缀: _l.png(左) / _r.png(右)，默认使用_r
+图片命名: digit/gelsight/duragel 是 image_{id}.png；biotip 是 image_{id}_l.png / _r.png。
+官方 data/downstream_dataset.py:280 拼的是 image_{id}.png（只覆盖单路三种），
+biotip 的 _l/_r 由本 adapter 的 fallback 逻辑处理
 
 引用:
     @inproceedings{fenganytouch2,
@@ -50,6 +52,8 @@ JSON结构:
 
 import json
 import math
+import re
+
 import numpy as np
 from pathlib import Path
 from typing import Optional, Dict, Any, List, Union
@@ -98,7 +102,16 @@ def _get_background_from_dir(sensor_dir: Path, sample_size: int = 50,
     """从传感器目录采样计算背景"""
     if not sensor_dir.exists():
         return None
-    png_files = sorted(sensor_dir.glob(f"image_*_{hand}.png"))
+    # 图片命名按传感器分（2026-12-03 实测 obj006_speed1）：
+    #   digit / gelsight / duragel → image_{id}.png（单路）
+    #   biotip                     → image_{id}_l.png / image_{id}_r.png（双路）
+    # AnyTouch2 官方 data/downstream_dataset.py:280 直接拼 image_{id}.png，
+    # 只覆盖单路那三种。这里先按单路找，找不到再退回 _{hand} 后缀。
+    png_files = sorted(sensor_dir.glob("image_*.png"))
+    png_files = [
+        p for p in png_files
+        if not re.search(r"_(l|r)\.png$", p.name)
+    ] or sorted(sensor_dir.glob(f"image_*_{hand}.png"))
     if not png_files:
         return None
     np.random.seed(42)
@@ -181,9 +194,11 @@ def _extract_tlabel_v2(diff_img, is_contact, prev_diff_img=None,
         if force_xyz is not None:
             fz = abs(force_xyz[2])
             empty["contact"] = 1.0 if fz > 0.01 else 0.0
+            # 这里 force_xyz 已经是归一化值（load() 传的是 norm_force），
+            # 不能再乘 scale —— 那会把归一化值抬成「假牛顿」，而下游
+            # extract_schema 又只认牛顿。力相关的核心字段一律由
+            # extract_schema 从 force_xyz_raw_N 取，这里只做接触判定。
             empty["force_magnitude"] = min(fz, 1.0)
-            if force_scale is not None:
-                empty["force_magnitude"] = min(fz * force_scale[2], 1.0)
         return empty
 
     gray = np.mean(diff_img, axis=2)
@@ -194,10 +209,15 @@ def _extract_tlabel_v2(diff_img, is_contact, prev_diff_img=None,
     # 优先使用力传感器的ground truth
     if force_xyz is not None:
         fz = abs(force_xyz[2])
+        # force_xyz 是归一化值，量级 0~1；这里只产出无量纲的「接触强度」，
+        # 核心字段 force_magnitude / force_vector 由 extract_schema 从
+        # force_xyz_raw_N 取牛顿真值。V2 在这里写了
+        # `min(fz * scale[2] / max(scale[2], 1e-6), 1.0)` —— 分子分母同一个
+        # scale，恒等于 min(fz, 1.0)，是一行什么都不做的代码。
         force_mag = min(fz, 1.0)
-        if force_scale is not None:
-            force_mag = min(fz * force_scale[2] / max(force_scale[2], 1e-6), 1.0)
     else:
+        # 无 3D 力真值时的回落值 —— 无量纲（图像强度 RMS），不是牛顿。
+        # v3.0：extract_schema 不再拿它填 force_magnitude，只进 sensor_specific。
         force_mag = deformation_mag
 
     force_peak = float(np.max(np.abs(gray)))
@@ -235,6 +255,10 @@ def _extract_tlabel_v2(diff_img, is_contact, prev_diff_img=None,
 
     col_sums = np.sum(np.abs(gray), axis=0)
     centroid_x = float(np.average(np.arange(gray.shape[1]), weights=col_sums)) / gray.shape[1] if col_sums.sum() > 0 else 0.5
+    # v3.0：y 分量。此前只算了 x，y 在出口处被硬编码成常数，二维位置退化成
+    # 一维。图像有行维度，y 是能算的，只是模板里漏了。
+    row_sums = np.sum(np.abs(gray), axis=1)
+    centroid_y = float(np.average(np.arange(gray.shape[0]), weights=row_sums)) / gray.shape[0] if row_sums.sum() > 0 else 0.5
 
     nf_mag, nf_var = _compute_normal_field(diff_img)
     sf_mag, sf_dir = _compute_shear_field(diff_img)
@@ -262,6 +286,7 @@ def _extract_tlabel_v2(diff_img, is_contact, prev_diff_img=None,
         "edge_density": round(edge_d, 4),
         "contact_area": round(contact_a, 4),
         "centroid_x": round(centroid_x, 4),
+        "centroid_y": round(centroid_y, 4),
         "normal_field_magnitude": round(nf_mag, 4),
         "normal_field_variance": round(nf_var, 4),
         "shear_field_magnitude": round(sf_mag, 4),
@@ -382,7 +407,7 @@ class ToucHDAdapter(BaseAdapter):
             return None
 
         try:
-            with open(json_path, "r") as f:
+            with open(json_path, "r", encoding="utf-8") as f:
                 json_data = json.load(f)
 
             # 遍历找到第一个有图像的传感器目录
@@ -393,8 +418,14 @@ class ToucHDAdapter(BaseAdapter):
                     sensor_dir = root / obj_speed_name / sensor_name
                     if not sensor_dir.exists():
                         continue
-                    # 找第一张PNG
-                    pngs = sorted(sensor_dir.glob("image_*_r.png"))
+                    # 找第一张PNG。命名按传感器分：单路 image_{id}.png，
+                    # biotip 是 image_{id}_l/_r.png。先找单路，再退后缀。
+                    pngs = [
+                        q for q in sorted(sensor_dir.glob("image_*.png"))
+                        if not re.search(r"_(l|r)\.png$", q.name)
+                    ]
+                    if not pngs:
+                        pngs = sorted(sensor_dir.glob("image_*_r.png"))
                     if not pngs:
                         pngs = sorted(sensor_dir.glob("image_*_l.png"))
                     if pngs:
@@ -406,7 +437,11 @@ class ToucHDAdapter(BaseAdapter):
 
         return None
 
-    # v0.17: Compliance Level L3 — ToucHD是唯一拥有完整3D力标签(Fx,Fy,Fz)的数据集
+    # Compliance Level L3 — ToucHD-Force 提供腕部力传感器实测的 3D 力
+    # (Fx, Fy, Fz)，单位牛顿，可直接填 force_vector，满足 L3 的字段要求。
+    # 注意：等级是 capabilities + field_status 的函数（TL-10.2-4），必须
+    # 固定取这个类属性，不得按帧改 —— V2 写成「有 force_vector 就 L3」，
+    # 一旦某帧力缺失就掉到 L2，同一条 episode 里等级会跳。
     default_compliance_level: str = "L3"
 
     @property
@@ -422,21 +457,31 @@ class ToucHDAdapter(BaseAdapter):
 
         判定口径：以 load() 实际产出的帧内容为准，不按 extract_schema 的
         理论能力。compliance_level 是帧级元字段，不属于能力键（S-7.4-2）。
-        ToucHD（唯一带真实 3D 力 ground truth 的数据集）。force_vector 直接取
-        传感器真值；slip_velocity 为条件能力。
+        ToucHD-Force 提供腕部力传感器实测的 3D 力（Fx, Fy, Fz，牛顿），
+        force_vector / force_magnitude 取牛顿真值。
+
+        slip_velocity 声明 False：TL-5.7-1 要求 mm/s，而数据侧只有连续帧
+        图像，能算出的光流幅值单位是「像素/帧」，缺传感器像素物理尺寸与
+        帧率→接触面几何映射，换不成毫米。V2 曾把像素数当 mm/s 填进核心
+        字段，已改为恒 None，光流移入 sensor_specific。
         """
         return {
             "contact": True,
-            "contact_centroid": True,
+            # v3.0：False。只有归一化坐标，转不了 mm（TL-5.2-2 / TL-5.2-7）
+            "contact_centroid": False,
             "contact_region": False,
-            "force_magnitude": True,  # norm(force_vector)，来自 3D 力真值
+            # v3.0：法向分量（fz），来自 3D 力真值。不是 norm(force_vector)
+            "force_magnitude": True,
             "force_vector": True,  # 传感器 3D 力 ground truth
             "torque_vector": False,
             "slip_event": True,
-            "slip_velocity": True,  # 条件：有 optical flow 时换算
+            # False：光流是像素/帧，换算不成 mm/s（TL-5.7-1）
+            "slip_velocity": False,
             "manipulation_phase": True,
             "texture_class": False,
-            "object_deformation": True,  # 由 deformation_magnitude 映射
+            # v3.0：False。deformation_magnitude 是图像强度 RMS（无量纲），
+            # object_deformation 的单位是 mm
+            "object_deformation": False,
             "temperature": False,
             "confidence": True,
         }
@@ -452,6 +497,91 @@ class ToucHDAdapter(BaseAdapter):
                 "Custom (BioTip)",
             ],
         }
+
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: 每一条都对应 `extract_schema` / `load` 里的真实代码路径，不是按规范
+    #: 倒推的。写的时候遵循一个原则：**代码里怎么算的，就怎么写**——
+    #: 改算法必须同步改这里，否则来源声明会变成一句过期的谎话。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        # contact 不是传感器直接输出的通道，是从归一化力信号的 z 分量
+        # 按阈值判出来的（load() 里 `norm_force[2] > 0.01`）。
+        # 阈值作用在归一化值上，不是牛顿——所以 input_refs 写的是归一化量，
+        # 不是 force_vector。这两者数量级差一两个量级，写错会让复现者
+        # 用错阈值。
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["force_xyz_normalized.z"],
+            "method_id": "touchd_contact_fz_threshold",
+            "method_params": {"threshold": 0.01, "input_scale": "normalized"},
+        },
+        # force_vector 直接取传感器 ground truth 的牛顿值（force_xyz_raw_N），
+        # 没有二次推算，属于测量通道的直接输出（TL-9.3-3）。
+        "force_vector": {
+            "type": "direct_measurement",
+            "sensor_or_channel_id": "touchd/force_xyz_raw_N",
+        },
+        # normal_force = fz，即从 force_vector 取 z 分量。取分量是确定性计算，
+        # 所以是 derived 不是 direct。TL-5.3-2 禁止用模长，这里也写清楚是
+        # 分量不是模长。
+        "normal_force": {
+            "type": "derived_measurement",
+            "input_refs": ["force_vector"],
+            "method_id": "normal_component_of_force_vector",
+            "method_params": {"axis": "z", "abs": True},
+            # TL-9.4-1：normal_force 非 null 必须声明法向基准。
+            # sensor_surface_nominal 的含义是「法向 = 坐标系里
+            # 声明为 nominal_surface_normal 的那个轴」，即下面
+            # FRAMES_OF_REFERENCE 的 z 轴。校验器据此复算 |F·n| 与
+            # normal_force 比对（TL-5.3-3），所以两边必须一致——
+            # 坐标系 z 轴改名了，这里也要跟着改。
+            "normal_reference": "sensor_surface_nominal",
+        },
+        # slip_event 由图像梯度角方差判定：slip_ev = min(var(atan2(gy,gx))/100, 1)，
+        # 再 >0.5 转 bool。TL-5.6-1 强制它不能是 direct_measurement——
+        # 滑移不是可直接观测的物理量，任何判定都是推断。
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["diff_image"],
+            "method_id": "touchd_slip_gradient_angle_variance",
+            "method_params": {"divisor": 100.0, "bool_threshold": 0.5},
+        },
+    }
+
+    #: 坐标系声明（V3 TL-8.1-2）。ToucHD 是「传感器固定底座 + 机械臂末端
+    #: 装 indenter 按压」，力读数在传感器自身坐标系下，z 轴即下压方向。
+    #:
+    #: 只声明一个 3D 坐标系：`_resolve_field_frames` 按维度唯一性把它赋给
+    #: force_vector / torque_vector。不声明 2D 坐标系——contact_centroid
+    #: 恒为 None（没有物理尺寸，转不了 mm），声明一个没人引用的坐标系
+    #: 只会让下游以为这里有可用的平面位置。
+    FRAMES_OF_REFERENCE: List[Dict[str, Any]] = [
+        {
+            "frame_id": "touchd_sensor_surface",
+            "dimension": 3,
+            "frame_type": "sensor_local",
+            "handedness": "right",
+            "axes": {
+                "x": "tangential_in_plane_1",
+                "y": "tangential_in_plane_2",
+                "z": "nominal_surface_normal",
+            },
+            "reference_object": "ToucHD-Force sensor contact surface",
+        },
+    ]
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        """ToucHD 是唯一有完整 3D 力真值的数据集，四个核心字段的来源都能说清。
+
+        `contact_centroid` / `slip_velocity` / `object_deformation` /
+        `temperature` 没有条目——它们恒为 None（能力声明也是 False），
+        没有值就不需要来源。
+        """
+        return self.FIELD_PROVENANCE
+
+    def get_frames_of_reference(self) -> List[Dict[str, Any]]:
+        """坐标系声明。随数据走，桥接层据此给 force_vector 填 frame 引用。"""
+        return self.FRAMES_OF_REFERENCE
 
     def extract_schema(self, raw_frame_data: Union[TLabelFrame, Dict]) -> TLabelSchemaV2:
         """将原始数据帧转换为 TLabel Schema V2 (14维结构化)
@@ -488,54 +618,93 @@ class ToucHDAdapter(BaseAdapter):
 
         # 1. force_vector: 直接从sensor_specific中取3D力标注
         #    ToucHD数据中有 force_xyz_normalized 和 force_xyz_raw_N
+        # 必须取牛顿真值 force_xyz_raw_N。V2 优先取 force_xyz_normalized，
+        # 那是 0~1 的归一化数（load() 里除以 MAX_FORCE_ABS_XYZ 得到），
+        # 填进 force_vector / force_magnitude 等于把归一化值冒充牛顿 ——
+        # 下游按 N 读会小一到两个数量级。这是单位造假，不是精度问题。
         force_xyz = None
-        if "force_xyz_normalized" in sensor_specific:
-            force_xyz = sensor_specific["force_xyz_normalized"]
-        elif "force_xyz_raw_N" in sensor_specific:
+        _force_src = None
+        if "force_xyz_raw_N" in sensor_specific:
             force_xyz = sensor_specific["force_xyz_raw_N"]
+            _force_src = "measured"
+        elif "force_xyz_normalized" in sensor_specific:
+            # 兜底：只有归一化值时，必须能还原成牛顿才用；还原不了就置 None
+            _norm = sensor_specific["force_xyz_normalized"]
+            _scale = sensor_specific.get("force_scale_N")
+            if _scale and len(_scale) == 3:
+                force_xyz = [
+                    float(_norm[i]) * float(_scale[i]) for i in range(3)
+                ]
+                _force_src = "derived"
 
         if force_xyz is not None and len(force_xyz) == 3:
             # force_xyz: [Fx, Fy, Fz]（Fz已取绝对值，正值=下压）
             fx, fy, fz = float(force_xyz[0]), float(force_xyz[1]), float(force_xyz[2])
             schema.force_vector = [round(fx, 4), round(fy, 4), round(fz, 4)]
 
-            # 2. force_magnitude: 从3D力矢量直接计算（比图像估算更准确）
-            schema.force_magnitude = round(math.sqrt(fx**2 + fy**2 + fz**2), 4)
+            # 2. force_magnitude: 法向分量，不是模长。
+            #    v3.0：TL-5.3-2 禁止 ‖F‖ = √(Fx²+Fy²+Fz²)。上面注释已写明
+            #    「Fz 已取绝对值，正值 = 下压」，即 z 轴就是法向，所以法向力
+            #    就是 fz 本身。模长会把剪切分量算进去，切向力越大偏差越大。
+            schema.force_magnitude = round(fz, 4)
         else:
-            # fallback: 使用tlabel_v2中的force_magnitude（从图像估算）
-            fm = v2_dict.get("force_magnitude")
-            if fm is not None and fm > 0:
-                schema.force_magnitude = float(fm)
+            # v3.0：不再回落到图像估算值。
+            # `_extract_features` 在无 3D 力真值时用 deformation_mag（图像强度
+            # RMS，无量纲）当 force_mag —— 那是无量纲数，V3 的 normal_force
+            # 单位是 N（TL-5.3），填进去等于让下游把 RMS 当牛顿读。
+            # 没有 3D 真值就是没有力测量，恒 None。
+            schema.force_magnitude = None
             schema.force_vector = None
 
-        # 3. contact_centroid: 从centroid_x估算
-        centroid_x = v2_dict.get("centroid_x")
-        if centroid_x is not None and schema.contact:
-            schema.contact_centroid = [float(centroid_x), 0.0]
+        # 3. contact_centroid: v3.0 起置 None。
+        #    原实现是 [centroid_x, 0.0] —— y 硬编码成 0，二维退化成一维。
+        #    而且只有归一化坐标、没有物理尺寸，转不了 mm（TL-5.2-2），
+        #    按 TL-5.2-7 必须置 null。归一化坐标在 sensor_specific 里。
+        schema.contact_centroid = None
 
-        # 4. object_deformation: 从deformation_magnitude提取
+        # 4. object_deformation: v3.0 起恒 None。
+        #    deformation_magnitude 是图像强度 RMS（`sqrt(mean(diff²))`，
+        #    无量纲），而 object_deformation 的单位是 mm、语义是「物体被
+        #    压下去多少」。原值留在 raw_sensor_values 并标明单位。
+        # from_tlabel_v1 会把 deformation_magnitude 映射成
+        # object_deformation，所以必须显式覆盖回 None —— 那个值是图像
+        # 强度 RMS（无量纲），字段单位是 mm。只把它搬进 raw_sensor_values
+        # 而不清空核心字段，validate(capabilities) 会直接报
+        # "declared False, so the field must be None"。
+        schema.object_deformation = None
         deform = v2_dict.get("deformation_magnitude")
         if deform is not None and deform > 0:
-            schema.object_deformation = float(deform)
+            schema.raw_sensor_values = {
+                "deformation_magnitude": round(float(deform), 4),
+                "deformation_magnitude_unit": "image intensity RMS (dimensionless)",
+            }
 
-        # 5. slip_velocity: 从optical_flow提取
-        if schema.slip_event:
-            of_mag = v2_dict.get("optical_flow_magnitude", 0.0)
-            of_dir = v2_dict.get("optical_flow_direction", 0.0)
-            if of_mag > 1e-6:
-                of_rad = math.radians(of_dir)
-                schema.slip_velocity = [round(of_mag * math.cos(of_rad), 4),
-                                        round(of_mag * math.sin(of_rad), 4)]
+        # 5. slip_velocity: 恒 None。
+        #    TL-5.7-1 要求单位是 mm/s。这里的光流幅值单位是「像素/帧」——
+        #    既没有传感器像素尺寸，也没有帧率与接触面的几何映射，像素位移
+        #    换不成毫米。V2 直接把 of_mag 当 mm/s 填进去，等于拿像素数冒充
+        #    速度。光流值保留在 sensor_specific（光学流像素位移，无量纲），
+        #    核心字段一律置 None。slip_event 仍由力序列判定（合法）。
+        schema.slip_velocity = None
 
-        # 6. compliance_level: 有force_vector时L3，否则降级到L2
-        #    正常load()路径中sensor_specific始终包含force_xyz，此时为L3
-        #    但如果从dict输入且缺少sensor_specific，则降级
-        if schema.force_vector is not None:
-            schema.compliance_level = "L3"
-        elif schema.force_magnitude is not None:
-            schema.compliance_level = "L2"
-        else:
-            schema.compliance_level = "L1"
+        # 6. slip_event: 图像没解码成功时必须置 None。
+        #    `_extract_tlabel_v2` 在 `diff_img is None` 时返回全 0 的 empty
+        #    字典，`slip_event` 因此是 0.0，`from_tlabel_v1` 会把它转成
+        #    False —— 下游读成「确定没滑移」。实际是「图像文件缺失，看不到
+        #    滑移」。用 0/false 表示未观测是 TL-4.5-2 禁止的伪造。
+        #    置 None 后由 `load()` 声明 `not_acquired`，语义才完整。
+        #
+        #    注意：`contact` 不受影响 —— 它由 3D 力标签（`is_contact`）判定，
+        #    不依赖图像（见 load() 里 `tlabel_v2["contact"] = ...` 的覆盖）。
+        if not sensor_specific.get("image_decoded", True):
+            schema.slip_event = None
+
+        # 7. compliance_level: 固定取 self.default_compliance_level。
+        #    V2 写成「有 force_vector 就 L3，否则 L2，再否则 L1」——按帧变。
+        #    等级是 capabilities 与 field_status 的函数（TL-10.2-4），
+        #    MUST NOT 从存储字段读，更不能逐帧抖。正本 §10.2 点名的
+        #    「两个真相源」反例就是这一类。这里统一取类属性。
+        schema.compliance_level = self.default_compliance_level
 
         return schema
 
@@ -557,7 +726,15 @@ class ToucHDAdapter(BaseAdapter):
             trajectory_id: 未使用(兼容接口)
             sensor: 传感器名 "digit"/"biotip"/"gelsight"/"duragel"/"all"
             obj_id: 指定物体ID(如6, 18等)，None=加载所有
-            hand: 选择手侧图像 "l"(左)/"r"(右)，默认"r"
+            hand: 手侧 "l"/"r"，默认 "r"。**只有 biotip 分左右手**。
+                ToucHD-Force 是「传感器固定底座 + 机械臂末端装 indenter
+                按压」，图片命名按传感器分（2026-12-03 实测 obj006_speed1）：
+                  - digit / gelsight / duragel → image_{id}.png（单路）
+                  - biotip                     → image_{id}_l.png / _r.png
+                官方 data/downstream_dataset.py:280 拼死 image_{id}.png，
+                只覆盖单路那三种，跑 biotip 会找不到图。这里按「单路优先 +
+                _{hand} 后缀 fallback」处理，四种传感器都能命中；`hand`
+                只在 biotip 上产生实际差异。
             direction: 指定滑动方向(None=全部)
             num_frames: 每个样本的帧数
             stride: 帧间步长
@@ -577,7 +754,7 @@ class ToucHDAdapter(BaseAdapter):
                 f"BAAI/ToucHD-Force --local-dir {root}"
             )
 
-        with open(json_path, "r") as f:
+        with open(json_path, "r", encoding="utf-8") as f:
             json_data = json.load(f)
 
         # 验证传感器参数
@@ -628,7 +805,7 @@ class ToucHDAdapter(BaseAdapter):
                     # 数据可能未解压，跳过
                     continue
 
-                # 预计算背景（使用对应hand后缀的图像）
+                # 预计算背景（单路优先，biotip 走 _{hand} 后缀）
                 background = _get_background_from_dir(
                     sensor_dir, sample_size=30, hand=hand
                 )
@@ -661,23 +838,48 @@ class ToucHDAdapter(BaseAdapter):
 
                         # JSON格式: [image_id, Fx, Fy, Fz, action_label]
                         image_id = int(entry[0])
-                        # Fz在原始数据中负值=下压，取绝对值
+                        # Fz 符号（2026-12-03 实测 obj006 四传感器 6875 帧）：
+                        # 原始 Fz 恒为负（digit -11.03~0.03 / biotip -2.78~-0.01 /
+                        # gelsight -5.84~0.08 / duragel -2.74~-0.04），
+                        # 只有 2 帧微正（最大 0.0297 N，属噪声）。
+                        # 所以 `abs(Fz)` 与官方 `-Fz` 在本数据上等价。
+                        # 保留 abs：出现微正噪声时 abs 给出正压力，`-Fz` 会
+                        # 给出负的「法向力」，物理上不成立。
+                        # 原始带符号值仍存进 force_xyz_raw_N_signed 供复核。
+                        _raw_fz = float(entry[3])
                         force_xyz = [
                             float(entry[1]),
                             float(entry[2]),
-                            abs(float(entry[3])),
+                            abs(_raw_fz),
                         ]
                         action = str(entry[4]) if len(entry) > 4 else "unknown"
                         action_counts[action] = action_counts.get(action, 0) + 1
 
-                        # 图片路径: image_{id}_{hand}.png
-                        img_path = (
-                            sensor_dir / f"image_{image_id}_{hand}.png"
-                        )
+                        # 图片路径。实测 obj006_speed1：
+                        #   digit / gelsight / duragel → image_{id}.png（单路）
+                        #   biotip                     → image_{id}_l.png / _r.png
+                        # AnyTouch2 官方 data/downstream_dataset.py:280 拼死
+                        # image_{id}.png，只覆盖单路的三种传感器。
+                        # V2 对所有传感器一律拼 _{hand}，导致 digit/gelsight/
+                        # duragel 全部找不到图。这里按单路优先 + 后缀 fallback，
+                        # 四种传感器都能命中。
+                        img_path = sensor_dir / f"image_{image_id}.png"
+                        if not img_path.exists():
+                            for _sfx in ("_r", "_l"):
+                                _alt = sensor_dir / f"image_{image_id}{_sfx}.png"
+                                if _alt.exists():
+                                    img_path = _alt
+                                    break
                         frame_list.append({
                             "image_id": image_id,
                             "img_path": str(img_path),
                             "force_xyz": force_xyz,
+                            # 原始带符号 Fz，供核对 abs() 是否等价于官方的 -Fz
+                            "force_xyz_signed": [
+                                float(entry[1]),
+                                float(entry[2]),
+                                _raw_fz,
+                            ],
                             "action": action,
                         })
                         force_list.append(force_xyz)
@@ -759,19 +961,53 @@ class ToucHDAdapter(BaseAdapter):
                         contact_transition=contact_trans,
                     )
 
-                    # 用力数据修正contact和force_magnitude
+                    # 用力数据修正 contact 和 force_magnitude。
+                    # force_magnitude 必须是牛顿：字段语义是力（TL-5.3-2 明确
+                    # 只标法向分量，不标 ‖F‖），V2 填的是 norm_force[2]，
+                    # 即 fz/scale 的 0~1 归一化值 —— 无量纲数冒充牛顿。
                     tlabel_v2["contact"] = 1.0 if is_contact else 0.0
-                    tlabel_v2["force_magnitude"] = norm_force[2]
+                    tlabel_v2["force_magnitude"] = abs(float(last_force[2]))
 
                     # 传感器特定数据 — 保留原始3D力标注
                     sensor_specific = {
+                        # 这一帧的触觉图像是否真的解码成功。
+                        #
+                        # 为什么要显式记录：`_extract_tlabel_v2` 在图像缺失时
+                        # 返回全 0 的 `empty` 字典，`slip_event` 因此变成 0.0，
+                        # 经 `from_tlabel_v1` 转成 `False` —— 下游读成「确定
+                        # 没滑移」。实际是「图像文件缺失，不知道」。用 0 表示
+                        # 未测量正是 TL-4.5-2 明令禁止的。
+                        #
+                        # 有了这个标记，`extract_schema` 能把 slip_event 置回
+                        # None，`load()` 能声明 `not_acquired`，下游就能区分
+                        # 「没滑移」和「没看到」。
+                        "image_decoded": img is not None,
+                        "centroid_normalized_2d": [
+                            round(float(tlabel_v2.get("centroid_x", 0.5)), 4),
+                            round(float(tlabel_v2.get("centroid_y", 0.5)), 4),
+                        ],
+                        "centroid_normalized_unit": "fraction of sensor width/height (0-1), not mm",
                         "force_xyz_normalized": [
                             round(f, 4) for f in norm_force
                         ],
                         "force_xyz_raw_N": [
                             round(f, 4) for f in last_force
                         ],
+                        # 原始带符号 Fz。官方取 -Fz，V2 取 abs(Fz)；真实数据
+                        # 到手后比这两个值，就能判定 abs 是否在滑动段翻错符号。
+                        "force_xyz_raw_N_signed": [
+                            round(v, 4)
+                            for v in last_frame["force_xyz_signed"]
+                        ],
                         "force_scale_N": force_scale,
+                        # 光流幅值单位是像素/帧，不是 mm/s。缺像素尺寸 + 帧率
+                        # + 接触面几何映射，无法换算，故不进 slip_velocity。
+                        "optical_flow_px_per_frame": round(
+                            float(tlabel_v2.get("optical_flow_magnitude", 0.0)), 4
+                        ),
+                        "optical_flow_direction_deg": round(
+                            float(tlabel_v2.get("optical_flow_direction", 0.0)), 2
+                        ),
                         "object_id": obj_name_id,
                         "obj_speed_name": obj_speed_name,
                         "sensor_name": sensor_name,
@@ -790,6 +1026,26 @@ class ToucHDAdapter(BaseAdapter):
                     elif is_contact:
                         phase = "stable_contact"
 
+                    # extract_schema 需要同时看到 22 维特征和 sensor_specific
+                    # （force_xyz_raw_N 在后者里）。只传 tlabel_v2 会让它取不到牛顿
+                    # 真值，force_vector / force_magnitude 全变成 None。
+                    # 2026-12-03 真实数据第一次跑通就撞上这个。
+                    tlabel_v2["sensor_specific"] = sensor_specific
+
+                    # V3 的 field_status：声明这一帧「为什么没有值」。
+                    #
+                    # 桥接层（``v3/serialize.py``）在 adapter 没声明时会按
+                    # capabilities 推断，但推断只能给出 ``unsupported`` /
+                    # ``not_acquired`` 两种——它分不清「采到了但无效」和
+                    # 「这一帧本来就没意义」。adapter 是唯一知道真相的人，
+                    # 所以由 adapter 说话，桥接只兜底。
+                    #
+                    # 目前只声明一条：图像没解码成功时，滑移看不到。
+                    # 这不是「没滑移」（0），是「没看到」（not_acquired）。
+                    _v3_status = {}
+                    if not sensor_specific.get("image_decoded", True):
+                        _v3_status["slip_event"] = "not_acquired"
+
                     frame = TLabelFrame(
                         frame_idx=total_force_samples,
                         timestamp_s=round(total_force_samples / 30.0, 4),
@@ -800,6 +1056,7 @@ class ToucHDAdapter(BaseAdapter):
                         manipulation_phase=phase,
                         confidence=confidence,
                         sensor_specific=sensor_specific,
+                        v3_field_status=_v3_status,
                     )
                     all_tlabel_frames.append(frame)
                     total_force_samples += 1
@@ -848,7 +1105,7 @@ class ToucHDAdapter(BaseAdapter):
                 "sensors": sensors_to_load,
                 "num_indenters": 71,
                 "hand": hand,
-                "image_suffix": f"image_{{id}}_{hand}.png",
+                "image_suffix": "image_{id}.png",
             }
         }
 
@@ -892,4 +1149,9 @@ class ToucHDAdapter(BaseAdapter):
             capabilities=self.get_capabilities(),
             sensor_id=sensor,
             calibration_params=calibration_params,
+            # v3.0：字段级来源与坐标系随数据一起走。桥接层
+            # （`v3/serialize.from_tlabel_data`）会自动读取这两个，
+            # 调用方不用再记着传一遍。
+            field_provenance=self.get_field_provenance(),
+            frames_of_reference=self.get_frames_of_reference(),
         )

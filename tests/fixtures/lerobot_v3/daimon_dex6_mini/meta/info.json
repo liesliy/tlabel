@@ -1,0 +1,811 @@
+{
+  "codebase_version": "v3.0",
+  "robot_type": "tacexo_eye_hand",
+  "total_episodes": 1,
+  "total_frames": 20,
+  "total_tasks": 1,
+  "chunks_size": 1000,
+  "fps": 20,
+  "splits": {
+    "train": "0:5"
+  },
+  "data_path": "data/chunk-{chunk_index:03d}/file-{file_index:03d}.parquet",
+  "video_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mp4",
+  "mov_path": "videos/{video_key}/chunk-{chunk_index:03d}/file-{file_index:03d}.mov",
+  "features": {
+    "action": {
+      "dtype": "float32",
+      "shape": [
+        111
+      ],
+      "names": [
+        "left_x",
+        "left_y",
+        "left_z",
+        "left_qx",
+        "left_qy",
+        "left_qz",
+        "left_qw",
+        "right_x",
+        "right_y",
+        "right_z",
+        "right_qx",
+        "right_qy",
+        "right_qz",
+        "right_qw",
+        "head_x",
+        "head_y",
+        "head_z",
+        "head_qx",
+        "head_qy",
+        "head_qz",
+        "head_qw",
+        "hip_x",
+        "hip_y",
+        "hip_z",
+        "hip_qx",
+        "hip_qy",
+        "hip_qz",
+        "hip_qw",
+        "v",
+        "w",
+        "left_eye_x",
+        "left_eye_y",
+        "left_eye_z",
+        "left_eye_qx",
+        "left_eye_qy",
+        "left_eye_qz",
+        "left_eye_qw",
+        "right_eye_x",
+        "right_eye_y",
+        "right_eye_z",
+        "right_eye_qx",
+        "right_eye_qy",
+        "right_eye_qz",
+        "right_eye_qw",
+        "third_x",
+        "third_y",
+        "third_z",
+        "third_qx",
+        "third_qy",
+        "third_qz",
+        "third_qw",
+        "arm_left_1",
+        "arm_left_2",
+        "arm_left_3",
+        "arm_left_4",
+        "arm_left_5",
+        "arm_left_6",
+        "arm_left_7",
+        "arm_right_1",
+        "arm_right_2",
+        "arm_right_3",
+        "arm_right_4",
+        "arm_right_5",
+        "arm_right_6",
+        "arm_right_7",
+        "head_pitch",
+        "head_yaw",
+        "hip_pitch",
+        "hip_yaw",
+        "knee",
+        "left_wheel",
+        "right_wheel",
+        "gripper",
+        "gripper_left",
+        "gripper_right",
+        "finger0",
+        "finger1",
+        "finger2",
+        "finger3",
+        "finger4",
+        "finger5",
+        "finger6",
+        "finger7",
+        "finger8",
+        "finger9",
+        "finger10",
+        "finger11",
+        "finger12",
+        "finger13",
+        "finger14",
+        "finger15",
+        "finger16",
+        "finger17",
+        "finger18",
+        "finger19",
+        "finger20",
+        "finger21",
+        "finger22",
+        "finger23",
+        "finger24",
+        "finger25",
+        "finger26",
+        "finger27",
+        "finger28",
+        "finger29",
+        "finger30",
+        "finger31",
+        "finger32",
+        "finger33",
+        "finger34",
+        "finger35"
+      ],
+      "fps": 20
+    },
+    "observation.state": {
+      "dtype": "float32",
+      "shape": [
+        114
+      ],
+      "names": [
+        "left_x",
+        "left_y",
+        "left_z",
+        "left_qx",
+        "left_qy",
+        "left_qz",
+        "left_qw",
+        "right_x",
+        "right_y",
+        "right_z",
+        "right_qx",
+        "right_qy",
+        "right_qz",
+        "right_qw",
+        "head_x",
+        "head_y",
+        "head_z",
+        "head_qx",
+        "head_qy",
+        "head_qz",
+        "head_qw",
+        "left_eye_x",
+        "left_eye_y",
+        "left_eye_z",
+        "left_eye_qx",
+        "left_eye_qy",
+        "left_eye_qz",
+        "left_eye_qw",
+        "right_eye_x",
+        "right_eye_y",
+        "right_eye_z",
+        "right_eye_qx",
+        "right_eye_qy",
+        "right_eye_qz",
+        "right_eye_qw",
+        "third_x",
+        "third_y",
+        "third_z",
+        "third_qx",
+        "third_qy",
+        "third_qz",
+        "third_qw",
+        "arm_left_1",
+        "arm_left_2",
+        "arm_left_3",
+        "arm_left_4",
+        "arm_left_5",
+        "arm_left_6",
+        "arm_left_7",
+        "arm_right_1",
+        "arm_right_2",
+        "arm_right_3",
+        "arm_right_4",
+        "arm_right_5",
+        "arm_right_6",
+        "arm_right_7",
+        "head_pitch",
+        "head_yaw",
+        "hip_pitch",
+        "hip_yaw",
+        "knee",
+        "left_wheel",
+        "right_wheel",
+        "gripper",
+        "gripper_left",
+        "gripper_right",
+        "finger0",
+        "finger1",
+        "finger2",
+        "finger3",
+        "finger4",
+        "finger5",
+        "finger6",
+        "finger7",
+        "finger8",
+        "finger9",
+        "finger10",
+        "finger11",
+        "finger12",
+        "finger13",
+        "finger14",
+        "finger15",
+        "finger16",
+        "finger17",
+        "finger18",
+        "finger19",
+        "finger20",
+        "finger21",
+        "finger22",
+        "finger23",
+        "finger24",
+        "finger25",
+        "finger26",
+        "finger27",
+        "finger28",
+        "finger29",
+        "finger30",
+        "finger31",
+        "finger32",
+        "finger33",
+        "finger34",
+        "finger35",
+        "left_Acc_X",
+        "left_Acc_Y",
+        "left_Acc_Z",
+        "left_Gyro_X",
+        "left_Gyro_Y",
+        "left_Gyro_Z",
+        "right_Acc_X",
+        "right_Acc_Y",
+        "right_Acc_Z",
+        "right_Gyro_X",
+        "right_Gyro_Y",
+        "right_Gyro_Z"
+      ],
+      "fps": 20
+    },
+    "observation.images.cam_third_view": {
+      "shape": [
+        480,
+        640,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": null,
+      "dtype": "video"
+    },
+    "observation.depth.cam_third_view": {
+      "shape": [
+        480,
+        640,
+        1
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": null,
+      "intrinsics": {
+        "1280x720": {
+          "fx": 691.0904541015625,
+          "fy": 690.4093627929688,
+          "ppx": 642.459228515625,
+          "ppy": 353.31585693359375
+        },
+        "640x480": {
+          "fx": 518.3178100585938,
+          "fy": 517.8070068359375,
+          "ppx": 321.59442138671875,
+          "ppy": 234.98687744140625
+        },
+        "640x360": {
+          "fx": 345.54522705078125,
+          "fy": 345.2046813964844,
+          "ppx": 320.7296142578125,
+          "ppy": 176.65792846679688
+        }
+      },
+      "dtype": "depth",
+      "fps": 20
+    },
+    "observation.images.cam_headset.left_frame": {
+      "shape": [
+        480,
+        640,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": null,
+      "dtype": "video"
+    },
+    "observation.images.cam_headset.right_frame": {
+      "shape": [
+        480,
+        640,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": null,
+      "dtype": "video"
+    },
+    "timestamp": {
+      "dtype": "float32",
+      "shape": [
+        1
+      ],
+      "names": null,
+      "fps": 20
+    },
+    "frame_index": {
+      "dtype": "int64",
+      "shape": [
+        1
+      ],
+      "names": null,
+      "fps": 20
+    },
+    "episode_index": {
+      "dtype": "int64",
+      "shape": [
+        1
+      ],
+      "names": null,
+      "fps": 20
+    },
+    "index": {
+      "dtype": "int64",
+      "shape": [
+        1
+      ],
+      "names": null,
+      "fps": 20
+    },
+    "task_index": {
+      "dtype": "int64",
+      "shape": [
+        1
+      ],
+      "names": null,
+      "fps": 20
+    },
+    "observation.deformation.cam_left_hand_indexFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.depth.cam_left_hand_indexFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        1
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 1,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gray16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "depth",
+      "fps": 20
+    },
+    "observation.shear.cam_left_hand_indexFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.deformation.cam_left_hand_middleFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.depth.cam_left_hand_middleFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        1
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 1,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gray16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "depth",
+      "fps": 20
+    },
+    "observation.shear.cam_left_hand_middleFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.deformation.cam_left_hand_thumb_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.depth.cam_left_hand_thumb_tactile": {
+      "shape": [
+        240,
+        320,
+        1
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 1,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gray16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "depth",
+      "fps": 20
+    },
+    "observation.shear.cam_left_hand_thumb_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.deformation.cam_right_hand_indexFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.depth.cam_right_hand_indexFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        1
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 1,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gray16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "depth",
+      "fps": 20
+    },
+    "observation.shear.cam_right_hand_indexFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.deformation.cam_right_hand_middleFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.depth.cam_right_hand_middleFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        1
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 1,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gray16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "depth",
+      "fps": 20
+    },
+    "observation.shear.cam_right_hand_middleFinger_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.deformation.cam_right_hand_thumb_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    },
+    "observation.depth.cam_right_hand_thumb_tactile": {
+      "shape": [
+        240,
+        320,
+        1
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 1,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gray16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "depth",
+      "fps": 20
+    },
+    "observation.shear.cam_right_hand_thumb_tactile": {
+      "shape": [
+        240,
+        320,
+        3
+      ],
+      "names": [
+        "height",
+        "width",
+        "channels"
+      ],
+      "info": {
+        "video.fps": 20,
+        "video.height": 240,
+        "video.width": 320,
+        "video.channels": 3,
+        "video.codec": "ffv1",
+        "video.pix_fmt": "gbrp16le",
+        "video.is_depth_map": false,
+        "has_audio": false
+      },
+      "dtype": "tactile",
+      "fps": 20
+    }
+  },
+  "data_files_size_in_mb": 100,
+  "video_files_size_in_mb": 500
+}

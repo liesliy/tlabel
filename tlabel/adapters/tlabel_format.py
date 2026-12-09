@@ -15,6 +15,7 @@ from tlabel.adapters.base import BaseAdapter
 from tlabel.core.capabilities import (
     CAPABILITY_KEYS,
     filter_capabilities,
+    infer_capabilities_from_frames,
     validate_capabilities,
 )
 from tlabel.core.types import TLabelData, TLabelFrame
@@ -158,6 +159,18 @@ class TLabelAdapter(BaseAdapter):
         episode_info = dict(raw.get("episode", {}) or {})
         raw_caps = raw.get("capabilities", {}) or {}
         clean_caps = self._normalize_capabilities(raw_caps, str(file_path))
+        # 文件没声明的键，用帧内容反推。``_normalize_capabilities`` 会给
+        # contact 补 False（"没写就是没有"），但帧里往往有真实数据——那个
+        # False 导出成 V3 就是「声明 false 却给了非 null 值」（TL-7.3-1），
+        # 下游按 caps 判断字段存在与否会整列漏读。
+        #
+        # 只把反推结果覆盖到**文件没声明**的键上：文件明确声明的能力是作者的
+        # 判断，不能因为「扫到有值」就替他改成 true（那可能是填充出来的假数据，
+        # 该由校验器报 S-6.3-3，而不是被桥接层悄悄圆过去）。
+        declared_caps = filter_capabilities(raw_caps)
+        for key, value in infer_capabilities_from_frames(frames).items():
+            if key not in declared_caps and value:
+                clean_caps[key] = True
         dropped_caps = {k: v for k, v in raw_caps.items() if k not in CAPABILITY_KEYS}
         if dropped_caps:
             episode_info["legacy_capabilities"] = dropped_caps

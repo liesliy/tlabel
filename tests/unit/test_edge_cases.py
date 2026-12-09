@@ -529,12 +529,19 @@ class TestCapabilitiesCompleteness:
 
         # BioTac 应该能检测的
         assert caps["contact"] is True
-        assert caps["contact_centroid"] is True
+        # V3 的 contact_centroid 单位是 mm（TL-5.2-2）。电极位置是写死在
+        # 代码里的简化 19 电极布局（归一化坐标），不是标定出来的真实几何，
+        # 产出也是 [0,1]² 而非 mm。
+        assert caps["contact_centroid"] is False
         assert caps["contact_region"] is True
-        assert caps["force_magnitude"] is True
+        # v3.0：False。压力偏移换算出的估计值无量纲，V3 的 normal_force
+        # 单位是 N（TL-5.3），不能填（详见 test_adapter_syntouch_missing_pressure）
+        assert caps["force_magnitude"] is False
         assert caps["slip_event"] is True
         assert caps["temperature"] is True
-        assert caps["object_deformation"] is True
+        # v3.0：False。原值是 19 个电极阻抗变化之和（单位欧姆），
+        # object_deformation 的单位是 mm、语义是「物体被压下去多少」
+        assert caps["object_deformation"] is False
 
         # BioTac 不能直接提供的
         assert caps["force_vector"] is False

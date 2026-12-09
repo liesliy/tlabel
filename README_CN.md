@@ -19,7 +19,7 @@
 
 ## TLabel 是什么？
 
-每个触觉传感器都有自己的数据格式，不同传感器之间无法直接对比或融合。TLabel 定义了一套**统一的标注 Schema**（14 个语义维度，4 级合规等级），让异构传感器自动输出兼容的语义标注——类比**触觉数据的 Unicode**。
+每个触觉传感器都有自己的数据格式，不同传感器之间无法直接对比或融合。TLabel 定义了一套**统一的标注 Schema**（8 个核心字段 + 4 个扩展字段，3 级符合性），让异构传感器自动输出兼容的语义标注——类比**触觉数据的 Unicode**。
 
 ```
  GelSight .pkl ──┐                        ┌── JSON / CSV
@@ -30,9 +30,9 @@
 ```
 
 **核心特点：**
-- **14 维语义标注** — 空间、力学、表面、动态、元信息全覆盖
+- **统一语义标注** — 8 个核心字段覆盖接触、几何、力、滑移、温度，另有 4 个可选扩展
 - **能力声明** — 每个适配器明确声明能标什么、不能标什么
-- **合规分级 (L1–L4)** — 不同传感器按自身能力参与，不强制对齐
+- **三级符合性** — Structural / Core / Extended，不同传感器按自身能力参与；只有 Core 或 Extended 可以声明符合
 - **跨传感器兼容** — 统一输出格式，支持直接对比和融合
 
 ---
@@ -66,7 +66,7 @@ data.export_ftp1("out.zarr")
 ```bash
 # CLI
 tlabel list                    # 查看所有已注册适配器
-tlabel info gelsight           # 适配器详情与合规等级
+tlabel info gelsight           # 适配器详情与声明的核心字段
 tlabel validate data.json      # Schema 合规性检查
 ```
 
@@ -82,16 +82,21 @@ pip install tlabel[all]        # 全部安装
 
 ---
 
-## Schema — 14 维度，4 级合规
+## Schema — 8 个核心字段，3 级符合性
 
-| 合规等级 | 说明 | 必填字段 | 典型传感器 |
-|:--------:|------|---------|-----------|
-| **L1** | 基础触觉 | contact, centroid, slip, confidence | 单点电阻式、接近式 |
-| **L2** | 力感知 | L1 + force_magnitude | PaXini, YCB-Slide, GelSight |
-| **L3** | 完整向量 | L2 + force_vector [3D] | ToucHD, DM-TAC |
-| **L4** | 丰富语义 | L3 + 所有可选字段 | BioTac, 新一代多模态 |
+TLabel V3.0 定义 **8 个核心字段** 和 4 个可选扩展字段。三级符合性说明一份数据实际满足到哪一步：
 
-14 个语义维度：`contact`, `contact_centroid`, `force_magnitude`, `slip_event`, `confidence`, `compliance_level`, `contact_region`, `force_vector`, `torque_vector`, `slip_velocity`, `manipulation_phase`, `texture_class`, `object_deformation`, `temperature`
+| 等级 | 检查范围 | 是否算符合 |
+|:----:|---------|-----------|
+| **Structural** | 只查键、类型、单位代码 | ❌ **不是**符合等级（TL-10.2-2） |
+| **Core** | Structural + 能力/值/状态一致性、字段级来源、测量上下文、坐标语义、扩展容器结构、多实例与时间语义 | ✅ 符合 |
+| **Extended** | Core + 每条 `sensor_specific` 完全结构化（五键形式，TL-9.5-3） | ✅ 符合 |
+
+**核心字段（8）**：`contact` · `contact_centroid` · `normal_force` · `force_vector` · `torque_vector` · `slip_event` · `slip_velocity` · `temperature`
+
+**扩展字段（4）**：`manipulation_phase` · `contact_region` · `texture_class` · `object_deformation`
+
+**V3 已废弃（3）**：`force_magnitude` · `confidence` · `compliance_level` —— 仍可解析以兼容老数据，但不再属于核心契约。`force_magnitude` 是合力模长、不是法向力 |F·n|；`confidence` 和 `compliance_level` 在 V3 无对应字段。
 
 📖 完整维度规范 → [docs/tlabel-format.md](docs/tlabel-format.md)
 
@@ -99,9 +104,11 @@ pip install tlabel[all]        # 全部安装
 
 ## 支持的传感器
 
-**数据集适配器**（离线加载）：GelSight/DIGIT (L3) · Daimon DM-TacClaw (L3) · PaXini PXCap (L2) · UniVTAC (L3，兼容旧版 `*_gsmini` 与新版 `*_tactile` 两种 HDF5 触觉键) · TacQuad/AnyTouch (L1) · VTouch (L2) · ToucHD-Force/AnyTouch 2 (L3) · YCB-Slide (L2) · SynTouch BioTac (L2) · 他山科技 Tashan TS-F-A (L3) · XELA uSkin/UniTac-NV (L1)
+**数据集适配器**（离线加载）：GelSight/DIGIT · Daimon DM-TacClaw · PaXini PXCap · UniVTAC（兼容旧版 `*_gsmini` 与新版 `*_tactile` 两种 HDF5 触觉键）· TacQuad/AnyTouch · VTouch · ToucHD-Force/AnyTouch 2 · YCB-Slide · SynTouch BioTac · 他山科技 Tashan TS-F-A · XELA uSkin/UniTac-NV
 
-**实时适配器**（硬件直连）：PaXini GEN3 (L2) · Daimon DM-Tac (L2)
+**实时适配器**（硬件直连）：PaXini GEN3 · Daimon DM-Tac
+
+运行 `tlabel info <适配器名>` 查看它声明了哪些核心字段；运行 `tlabel validate <文件>` 查看一份数据实际达到哪一级。
 
 📖 添加新传感器仅需 ~30 分钟 — Fork [contrib/adapter-template/](contrib/adapter-template/)
 
@@ -112,7 +119,7 @@ pip install tlabel[all]        # 全部安装
 ```
 ┌─────────────────────────────────────────────────┐
 │  Layer 1: Schema                                │
-│  14 维语义标准 + 合规等级 (L1-L4)               │
+│  8 个核心字段 + 3 级符合性                      │
 ├─────────────────────────────────────────────────┤
 │  Layer 2: Adapters                              │
 │  DataAdapterBase │ SensorAdapterBase             │

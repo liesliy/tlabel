@@ -54,7 +54,7 @@ class TestCapabilityConstants:
 
     def test_keys_match_json_schema(self):
         """Python 常量必须与 JSON Schema 的 capabilities.properties 完全一致。"""
-        schema = json.loads(SCHEMA_PATH.read_text())
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         schema_keys = set(schema["properties"]["capabilities"]["properties"])
         assert CAPABILITY_KEYS == schema_keys, (
             f"常量与 schema 不一致：多 {CAPABILITY_KEYS - schema_keys}，"
@@ -72,7 +72,7 @@ class TestCapabilityConstants:
         assert REQUIRED_CAPABILITY_KEYS == {"contact"}
 
     def test_schema_declares_additional_properties_false(self):
-        schema = json.loads(SCHEMA_PATH.read_text())
+        schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
         assert schema["properties"]["capabilities"]["additionalProperties"] is False
 
 
@@ -214,7 +214,7 @@ class TestDirtySourcesCleaned:
         })
         pq.write_table(table, tmp_path / "data" / "chunk-0000.parquet")
         (tmp_path / "meta" / "info.json").write_text(
-            json.dumps({"robot_type": "test", "features": {}})
+            json.dumps({"robot_type": "test", "features": {}}), encoding="utf-8"
         )
 
         with warnings.catch_warnings():
@@ -332,7 +332,7 @@ class TestDemoCapabilitiesMatchOutput:
 
     @staticmethod
     def _actual_output_keys(data) -> set:
-        from tlabel.demo import _value_has_signal
+        from tlabel.core.capabilities import _value_has_signal
 
         actual = set()
         for frame in data.frames:

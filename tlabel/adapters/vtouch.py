@@ -157,7 +157,7 @@ def _bg_subtract(img: np.ndarray, bg: Optional[np.ndarray]) -> Optional[np.ndarr
     return img.astype(np.float32) - bg
 
 
-def _extract_tlabel_v2(diff_img, is_contact: bool,
+def _extract_tlabel_v2(diff_img, is_contact,
                         optical_flow_magnitude: float = 0.0,
                         optical_flow_direction: float = 0.0,
                         temporal_deformation_rate: float = 0.0,
@@ -180,11 +180,15 @@ def _extract_tlabel_v2(diff_img, is_contact: bool,
     ]}
 
     if diff_img is None or diff_img.size == 0:
+        # 图像缺失时 `contact` 不能是 0.0。0.0 经 `> 0.5` 变成 False，
+        # 下游读成「确定没接触」——实际是「图像缺失，看不到」。
+        # TL-4.5-2 禁止用 0/false 表示未测量。
+        empty["contact"] = None if is_contact is None else float(is_contact)
         return empty
 
     gray = np.mean(diff_img, axis=2) if diff_img.ndim == 3 else diff_img
 
-    contact = float(is_contact)
+    contact = None if is_contact is None else float(is_contact)
     deformation_mag = float(np.sqrt(np.mean(diff_img**2)))
     # P9/T0-8：删掉 force_mag = deformation_mag 的别名。图像形变 RMS 不是力。
     force_peak = float(np.max(np.abs(gray)))
@@ -222,6 +226,10 @@ def _extract_tlabel_v2(diff_img, is_contact: bool,
 
     col_sums = np.sum(np.abs(gray), axis=0)
     centroid_x = float(np.average(np.arange(gray.shape[1]), weights=col_sums)) / gray.shape[1] if col_sums.sum() > 0 else 0.5
+    # v3.0：y 分量。此前只算了 x，y 在出口处被硬编码成常数，二维位置退化成
+    # 一维。图像有行维度，y 是能算的，只是模板里漏了。
+    row_sums = np.sum(np.abs(gray), axis=1)
+    centroid_y = float(np.average(np.arange(gray.shape[0]), weights=row_sums)) / gray.shape[0] if row_sums.sum() > 0 else 0.5
 
     # normal field
     if diff_img.ndim == 3 and diff_img.shape[0] > 2 and diff_img.shape[1] > 2:
@@ -258,6 +266,7 @@ def _extract_tlabel_v2(diff_img, is_contact: bool,
         "edge_density": round(edge_d, 4),
         "contact_area": round(contact_a, 4),
         "centroid_x": round(centroid_x, 4),
+        "centroid_y": round(centroid_y, 4),
         "normal_field_magnitude": round(nf_mag, 4),
         "normal_field_variance": round(nf_var, 4),
         "shear_field_magnitude": round(sf_mag, 4),
@@ -359,6 +368,74 @@ class VTouchAdapter(BaseAdapter):
     def supported_extensions(self):
         return [".h5", ".hdf5"]
 
+    #: 字段级来源声明（V3 TL-9.2-1 / TL-9.3）。
+    #:
+    #: VTouch 是纯视觉触觉（只有形变图，数据集不带力标定），所以三个字段
+    #: 全部是从**同一张差分图**派生的，没有一个是传感器直读。
+    FIELD_PROVENANCE: Dict[str, Dict[str, Any]] = {
+        "contact": {
+            "type": "derived_measurement",
+            "input_refs": ["diff_image"],
+            "method_id": "vtouch_image_diff_rms_threshold",
+            "method_params": {"statistic": "rms_of_background_subtracted_image", "threshold": 5.0},
+        },
+        "slip_event": {
+            "type": "derived_measurement",
+            "input_refs": ["diff_image"],
+            "method_id": "vtouch_slip_gradient_angle_variance",
+            "method_params": {"divisor": 100.0, "clamp_max": 1.0},
+        },
+        # slip_velocity = optical flow 的二维像素位移率。**不进 Schema**：
+        # TL-5.7-1 要求 mm/s，像素到毫米要相机标定（分辨率 + 工作距离 +
+        # 镜头畸变），数据集没给。值留在
+        # sensor_specific.slip_velocity_pixel_per_frame，做相对比较仍可用。
+    }
+
+    def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
+        return self.FIELD_PROVENANCE
+
+    # `sensor_specific` 每个键的元数据（TL-9.5-3）。
+    #
+    # VTouch 给的是 RGB / RGB-D 图 + 机器人状态，没有力标定也没有相机标定。
+    # 所以形变量是 "1"、滑移速度是 pixel/frame、关节量是数据集原始值——
+    # 全部不能直接参与力学或运动学计算。
+    SENSOR_SPECIFIC_META = {
+        "centroid_normalized_2d": {"unit": "1",
+                "definition": "接触质心按传感器图像宽高归一化的二维坐标 [0,1]²，"
+                              "不是 mm",
+                "method_id": "vtouch_image_centroid_normalized"},
+        "centroid_normalized_unit": {"unit": "1",
+                "definition": "上一键的坐标口径说明（说明性字符串，不是测量值）",
+                "method_id": "vtouch_unit_annotation"},
+        "slip_velocity_pixel_per_frame": {"unit": "1",
+                "definition": "光流法估的滑移速度 [vx, vy]，单位 pixel/frame，"
+                              "未做相机标定，不能当 mm/s 用",
+                "method_id": "vtouch_optical_flow_velocity_px_per_frame"},
+        "slip_velocity_pixel_per_frame_unit": {"unit": "1",
+                "definition": "上一键的单位口径说明（说明性字符串，不是测量值）",
+                "method_id": "vtouch_unit_annotation"},
+        "deformation_image_rms": {"unit": "1",
+                "definition": "帧差图像的强度均方根，无量纲",
+                "method_id": "vtouch:frame_diff_rms_v2",
+                "namespace": "image_intensity"},
+        "image_decoded": {"unit": "1",
+                "definition": "该帧图像是否成功解码（布尔，1=成功）；"
+                              "False 时接触与滑移均为 not_acquired",
+                "method_id": "vtouch_image_decode_status"},
+        "joint_positions": {"unit": "1",
+                "definition": "关节位置原始值，维度与单位由数据集定义",
+                "method_id": "vtouch_joint_positions_raw"},
+        "joint_efforts": {"unit": "1",
+                "definition": "关节力矩原始值，维度与单位由数据集定义",
+                "method_id": "vtouch_joint_efforts_raw"},
+        "gripper_positions": {"unit": "1",
+                "definition": "夹爪开度原始值，单位由数据集定义",
+                "method_id": "vtouch_gripper_positions_raw"},
+    }
+
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        return self.SENSOR_SPECIFIC_META
+
     def get_capabilities(self) -> Dict[str, bool]:
         """13 个合法能力键（Schema V2，规范 S-7.4-1）。
 
@@ -371,13 +448,17 @@ class VTouchAdapter(BaseAdapter):
         """
         return {
             "contact": True,
-            "contact_centroid": True,
+            # v3.0：False。只有归一化坐标，转不了 mm（TL-5.2-2 / TL-5.2-7）
+            "contact_centroid": False,
             "contact_region": False,
             "force_magnitude": False,  # P9/T0-8：形变 RMS 不是力，无标定数据
             "force_vector": False,
             "torque_vector": False,
             "slip_event": True,
-            "slip_velocity": True,  # 条件：slip_event 为真时由 optical flow 换算
+            # V3 的 slip_velocity 单位是 mm/s（TL-5.7-1）。optical flow 给的是
+            # 像素/帧，像素到毫米要相机标定，数据集没给。像素位移率保留在
+            # sensor_specific.slip_velocity_pixel_per_frame。
+            "slip_velocity": False,
             "manipulation_phase": True,
             "texture_class": False,
             # v0.26（V3.0 对齐）：图像 RMS 不是毫米，不再声明形变能力。
@@ -394,7 +475,9 @@ class VTouchAdapter(BaseAdapter):
             "model": "GelSight-style VTouch Sensor",
         }
 
-    def extract_schema(self, raw_frame_data: Union[TLabelFrame, Dict]) -> TLabelSchemaV2:
+    def extract_schema(self, raw_frame_data: Union[TLabelFrame, Dict],
+                       sensor_specific: Optional[Dict[str, Any]] = None
+                       ) -> TLabelSchemaV2:
         """将原始数据帧转换为 TLabel Schema V2 (14维结构化)
 
         VTouch适配器策略（L1）:
@@ -428,10 +511,11 @@ class VTouchAdapter(BaseAdapter):
 
         # --- VTouch特有增强 ---
 
-        # 1. contact_centroid: 从centroid_x估算
-        centroid_x = v2_dict.get("centroid_x")
-        if centroid_x is not None and schema.contact:
-            schema.contact_centroid = [float(centroid_x), 0.0]
+        # 1. contact_centroid: v3.0 起置 None。
+        #    原实现是 [centroid_x, 0.0] —— y 硬编码成 0，二维退化成一维。
+        #    只有归一化坐标、没有物理尺寸，转不了 mm（TL-5.2-2），
+        #    按 TL-5.2-7 必须置 null。归一化坐标在 sensor_specific 里。
+        schema.contact_centroid = None
 
         # 2. force_magnitude: 恒 None（P9/T0-8）
         #
@@ -457,14 +541,26 @@ class VTouchAdapter(BaseAdapter):
                 "deformation_magnitude_unit": "image intensity RMS (dimensionless)",
             }
 
-        # 5. slip_velocity: 从optical_flow提取
+        # 5. slip_velocity：核心字段留 null，像素位移率进 sensor_specific。
+        #
+        # optical_flow_magnitude 的单位是**像素/帧**。像素到毫米要相机标定
+        # （分辨率 + 工作距离 + 镜头畸变），数据集没给。TL-5.7-1 要求 mm/s，
+        # 把像素/帧填进去，下游会当毫米/秒用——误差取决于标定，从数据本身
+        # 完全看不出来。
+        #
+        # 这个值不是垃圾：它是有方向的位移率，做相对比较仍然有用。所以放
+        # sensor_specific，键名和单位写清楚，谁要谁自己换算。
         if schema.slip_event:
             of_mag = v2_dict.get("optical_flow_magnitude", 0.0)
             of_dir = v2_dict.get("optical_flow_direction", 0.0)
-            if of_mag > 1e-6:
+            if of_mag > 1e-6 and sensor_specific is not None:
                 of_rad = math.radians(of_dir)
-                schema.slip_velocity = [round(of_mag * math.cos(of_rad), 4),
-                                        round(of_mag * math.sin(of_rad), 4)]
+                sensor_specific["slip_velocity_pixel_per_frame"] = [
+                    round(of_mag * math.cos(of_rad), 4),
+                    round(of_mag * math.sin(of_rad), 4),
+                ]
+                sensor_specific["slip_velocity_pixel_per_frame_unit"] = (
+                    "pixel/frame (uncalibrated optical flow, not mm/s)")
 
         # 6. compliance_level: VTouch始终 L1（P9/T0-8）
         schema.compliance_level = self.default_compliance_level
@@ -589,7 +685,12 @@ class VTouchAdapter(BaseAdapter):
             diff_img = _bg_subtract(img, background) if img is not None else None
 
             # 判断接触: deformation > 阈值
-            is_contact = False
+            #
+            # 图像没解码成功时保持 None，不是 False。False 是「确定没接触」，
+            # None 是「看不到，无从判断」。混用等于用未观测伪造观测
+            # （TL-4.5-2）。下游用 `if fi["is_contact"]` 的地方，None 当假值
+            # 处理——那只是「不判滑移」，不会断言接触状态。
+            is_contact = None
             if diff_img is not None:
                 deformation = float(np.sqrt(np.mean(diff_img**2)))
                 is_contact = deformation > 5.0  # 与GelSight适配器一致的阈值
@@ -704,6 +805,11 @@ class VTouchAdapter(BaseAdapter):
 
             # 传感器特有数据
             sensor_specific = {}
+            sensor_specific["centroid_normalized_2d"] = [
+                round(float(tlabel_v2.get("centroid_x", 0.5)), 4),
+                round(float(tlabel_v2.get("centroid_y", 0.5)), 4),
+            ]
+            sensor_specific["centroid_normalized_unit"] = "fraction of sensor width/height (0-1), not mm"
             if joint_positions is not None and i < len(joint_positions):
                 sensor_specific["joint_positions"] = [round(float(x), 4) for x in joint_positions[i]]
             if joint_efforts is not None and i < len(joint_efforts):
@@ -711,7 +817,16 @@ class VTouchAdapter(BaseAdapter):
             if gripper_positions is not None and i < len(gripper_positions):
                 sensor_specific["gripper_positions"] = [round(float(x), 4) for x in gripper_positions[i]]
 
-            schema_v2 = self.extract_schema(tlabel_v2)
+            schema_v2 = self.extract_schema(tlabel_v2, sensor_specific=sensor_specific)
+
+            # 图像没解码成功时，滑移代理没有输入。`_extract_tlabel_v2` 返回
+            # 全 0 的 empty 字典，`slip_event` 因此是 0.0 → from_tlabel_v1
+            # 转成 False → 下游读成「确定没滑移」。实际是「看不到」。
+            # TL-4.5-2 禁止用 0/false 表示未测量。
+            _image_ok = diff_img is not None and getattr(diff_img, "size", 0) > 0
+            sensor_specific["image_decoded"] = _image_ok
+            if not _image_ok:
+                schema_v2.slip_event = None
 
             # v0.26（V3.0 对齐）：图像强度 RMS 搬进 sensor_specific。
             # 它是派生特征而非原始读数，所以不进 raw_sensor_values 当原始值；
@@ -725,6 +840,16 @@ class VTouchAdapter(BaseAdapter):
                     "namespace": "image_intensity",
                 }
 
+            # V3 field_status：图像没解码成功 → 接触和滑移都无从判断。
+            # `contact` 由图像形变阈值判定（deformation > 5.0），图像缺失时
+            # `_extract_tlabel_v2` 返回 None，这里必须声明原因，否则桥接层
+            # 会按 capabilities 猜成 `not_acquired`——猜的碰巧对，但那是运气，
+            # 不是声明。
+            _v3_status = {}
+            if not _image_ok:
+                _v3_status["contact"] = "not_acquired"
+                _v3_status["slip_event"] = "not_acquired"
+
             frame = TLabelFrame(
                 frame_idx=i,
                 timestamp_s=round(i * dt, 4),
@@ -734,6 +859,7 @@ class VTouchAdapter(BaseAdapter):
                 manipulation_phase=phases[i],
                 confidence=confidence,
                 sensor_specific=sensor_specific,
+                v3_field_status=_v3_status,
             )
             tlabel_frames.append(frame)
             prev_contact = curr_contact_val
@@ -779,5 +905,9 @@ class VTouchAdapter(BaseAdapter):
             sensor_info=sensor_info,
             episode_info=episode_info,
             capabilities=self.get_capabilities(),
+            field_provenance=self.get_field_provenance(),
+            # v3.0：sensor_specific 元数据随数据走，桥接层按它把裸值
+            # 包装成 TL-9.5-3 要求的五键结构。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
             sensor_id=f"vtouch_{hand}_{sensor_side}",
         )

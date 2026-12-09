@@ -56,6 +56,18 @@ def load(file_path: Union[str, Path],
             f"You can specify: tlabel.load(path, format='gelsight')"
         )
 
+    if fmt == "v3":
+        # V3 是规范结构，不是传感器格式，走反向桥接而不是 adapter 注册表。
+        # 返回 TLabelData 而不是 dict：``load()`` 的契约是「读任意格式都得到
+        # 同一个内存对象」，读标准格式却返回别的类型，用户没法写通用代码。
+        # V3 独有、V2 装不下的信息（field_status / frames_of_reference /
+        # provenance）保留在扩展字段上，见 tlabel/v3/deserialize.py。
+        import json as _json
+        from tlabel.v3.deserialize import to_tlabel_data
+
+        with open(path, "r", encoding="utf-8") as f:
+            return to_tlabel_data(_json.load(f))
+
     adapter_cls = get_adapter(fmt)
     if adapter_cls is None:
         available = [k for k in [

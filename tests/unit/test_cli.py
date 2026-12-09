@@ -58,7 +58,7 @@ class TestValidateJSON:
             ]
         }
         f = tmp_path / "test.json"
-        f.write_text(json.dumps(data))
+        f.write_text(json.dumps(data), encoding="utf-8")
 
         results = validate_tlabel_file(str(f))
         errors = [r for r in results if r.level == "error"]
@@ -67,7 +67,7 @@ class TestValidateJSON:
     def test_missing_frames(self, tmp_path):
         data = {"schema_version": "0.16.0", "format": "tlabel_v2"}
         f = tmp_path / "bad.json"
-        f.write_text(json.dumps(data))
+        f.write_text(json.dumps(data), encoding="utf-8")
 
         results = validate_tlabel_file(str(f))
         errors = [r for r in results if r.level == "error"]
@@ -80,7 +80,7 @@ class TestValidateJSON:
             "frames": [{"frame_idx": 0, "timestamp_s": 0.0}]
         }
         f = tmp_path / "bad2.json"
-        f.write_text(json.dumps(data))
+        f.write_text(json.dumps(data), encoding="utf-8")
 
         results = validate_tlabel_file(str(f))
         errors = [r for r in results if r.level == "error"]
@@ -94,7 +94,7 @@ class TestValidateJSON:
 
     def test_invalid_json(self, tmp_path):
         f = tmp_path / "broken.json"
-        f.write_text("{not valid json}")
+        f.write_text("{not valid json}", encoding="utf-8")
 
         results = validate_tlabel_file(str(f))
         errors = [r for r in results if r.level == "error"]
@@ -105,7 +105,7 @@ class TestValidateDirectory:
     def test_directory_validation(self, tmp_path):
         # Create a simple directory structure
         (tmp_path / "meta").mkdir()
-        (tmp_path / "meta" / "info.json").write_text("{}")
+        (tmp_path / "meta" / "info.json").write_text("{}", encoding="utf-8")
         
         results = validate_tlabel_file(str(tmp_path))
         infos = [r for r in results if r.level == "info"]
@@ -186,7 +186,9 @@ class TestExportFormatAliases:
 
         names = _cli_format_names(get_registry())
         assert names == sorted(names)
-        assert {"json", "csv", "hdf5", "lerobot", "lerobot_writeback"} <= set(names)
+        # v3.0 起默认出口是 v3；V2 的 json / csv / hdf5 已移除
+        assert {"v3", "lerobot", "lerobot_writeback"} <= set(names)
+        assert not ({"csv", "hdf5"} & set(names))
 
 
 class TestValidateFormatTags:
