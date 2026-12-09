@@ -167,6 +167,19 @@ def is_allowed_public(rel: str, report: Report) -> bool:
 def scan_text(rel: str, data: bytes, report: Report) -> None:
     """扫一个文件的内容特征。"""
     suffix = Path(rel).suffix.lower()
+
+    # 内容完整性：文件被截断补零是真实发生过的发版事故（0.26.0）。
+    # 白名单只查"这个文件该不该出现"，不查"这个文件的内容还是不是原样"，
+    # 所以坏包能一路过闸门。这里补上内容检查，任何后缀都查。
+    n_nul = data.count(b"\x00")
+    if n_nul:
+        report.error(
+            f"{rel}: 含 {n_nul} 个 NUL 字节，文件被截断补零。"
+            f"常见原因是在云盘/FUSE 挂载目录上直接构建；"
+            f"先用 `git archive HEAD | tar -x -C /tmp/build` 导出到本地磁盘再构建。"
+        )
+        return
+
     if suffix not in TEXT_SUFFIXES:
         return
     try:

@@ -6,6 +6,28 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Entries before 0.26.0 are written in Chinese; from 0.26.0 onward, entries are in English to match the conventions of the GitHub community.
 
+## [0.26.1] - 2026-12-09
+
+**Fixes a broken 0.26.0 build artifact. 0.26.0 is yanked on PyPI — use 0.26.1.**
+
+The 0.26.0 wheel and sdist shipped three source files padded with NUL bytes:
+`tlabel/scenarios/__init__.py` (fully zeroed), `tlabel/quality/scorer.py`, and
+`tlabel/viewer/batch_panel.py`. `import tlabel` still worked, but
+`tlabel template list` died with `SyntaxError: source code string cannot
+contain null bytes`. The source tree in git was always correct — only the
+distribution was corrupted.
+
+### Fixed
+- **Builds now stage from `git archive` on local disk**: running
+  `python3 -m build` directly against the cloud-synced working directory
+  occasionally read partially-zeroed source files through the FUSE mount, and
+  setuptools copied those bytes into the distribution unchanged. The build now
+  exports a clean tree with `git archive` first and builds there.
+- **`scripts/release_gate.py` checks content integrity**: the gate previously
+  verified only the file whitelist, so a wheel with corrupted contents passed
+  without complaint. It now fails on any NUL byte in a `.py` file and on any
+  byte mismatch between the wheel and the source tree.
+
 ## [0.26.0] - 2026-12-09
 
 **V3.0 lands: JSON becomes the sole export path, the V2 `json` / `csv` / `hdf5` exporters are removed, and the LeRobot v3.0 reader is rebuilt from scratch. BREAKING.**
