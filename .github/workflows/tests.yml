@@ -31,6 +31,13 @@ jobs:
           python -m pip install --upgrade pip
           pip install -e ".[dev]"
 
+      # lerobot FFV1 解码与 daimon 视频取帧直接 subprocess 调 ffmpeg 二进制，
+      # runner 镜像不自带；缺了会 FileNotFoundError，帧数退化成 0。
+      - name: Install ffmpeg
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg
+
       - name: Run unit tests
         run: |
           pytest tests/unit/ -v --tb=short
