@@ -29,12 +29,26 @@ LeRobot 的 feature 是定宽 float32 数组，物理上放不了 ``null``，「
 ``{name, unit, source}``，``source ∈ measured / derived / unavailable``，下游据此
 判断某个 ``0.0`` 该不该当真。
 
-该声明**尚未实现**（见仓库根 ``SPEC.md`` 已知偏差第 3 条）。补上之前，本模块的
-输出不能当作可交付数据，只能当作定宽载体的内部中间表示。
+该声明由 :func:`build_channels` 生成，两条导出路径都写进 ``info.json``：
+
+  - 顶层 ``info["channels"]``：14 项 ``{name, unit, source}``，
+    顺序同 ``SCHEMA_V2_FIELD_NAMES``
+  - ``features["observation.tactile"]["channels_ref"]`` 指向上面这个位置
+
+``source`` 是**通道级**判定，不是帧级：
+
+  - ``measured``    —— 该列数值直接对应一个测量量，语义未变
+  - ``derived``     —— 该列数值对原始量做了变换（向量取 L2 范数、
+                       枚举转类别索引、confidence 是标注置信度）
+  - ``unavailable`` —— 能力声明为 False，或全帧都没有该字段的有效值；
+                       此时列里是填充的默认值，不得当真
+
+帧级信息仍然只有 V3 JSON 能保住（``field_status`` 六态）。本模块给不出
+「第 300 帧为什么是 0」这种粒度，但至少能让下游知道**整列该不该信**。
 """
 
 import math
-from typing import Any, Dict, List, Mapping
+from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional
 
 from tlabel.core.schema import SCHEMA_V2_FIELD_NAMES
 
@@ -181,3 +195,102 @@ def encode_schema_v2(sv2: Any, field_names: List[str] = None) -> List[float]:
     """
     names = field_names if field_names is not None else SCHEMA_V2_FIELD_NAMES
     return [encode_field(name, _read_field(sv2, name)) for name in names]
+
+
+# ================================================================
+# 通道声明（LeRobot info.channels 三态）
+# ================================================================
+
+#: 通道单位（UCUM 代码）。与 ``tlabel.v3.schema.UNITS`` 保持一致；
+#: 不在表内的字段按无量纲处理，记 ``"1"``（TL-9.5-6 对非物理量的约定）。
+CHANNEL_UNITS: Dict[str, str] = {
+    "contact_centroid": "mm",
+    "force_magnitude": "N",
+    "force_vector": "N",
+    "torque_vector": "N.m",
+    "slip_velocity": "mm/s",
+    "object_deformation": "mm",
+    "temperature": "Cel",
+    "confidence": "1",
+}
+
+#: 该通道的数值经过语义变换，不是原始测量量的直接拷贝。
+#:
+#: 向量字段被压成 L2 范数、枚举字段被压成类别索引 —— 下游拿到的是变换后的
+#: 标量，不能按原始量纲解读（``force_vector`` 列里的 12.3 是合力模长，不是
+#: Fx）。``confidence`` 是标注置信度而非物理测量，一并归入 derived。
+DERIVED_CHANNELS: FrozenSet[str] = frozenset({
+    "contact_centroid",
+    "force_vector",
+    "torque_vector",
+    "slip_velocity",
+    "contact_region",
+    "manipulation_phase",
+    "texture_class",
+    "compliance_level",
+    "confidence",
+})
+
+
+def _channel_has_value(value: Any) -> bool:
+    """判断一个字段取值是否携带真实内容（区别于 None 和空容器）。"""
+    if value is None:
+        return False
+    if isinstance(value, (list, tuple)):
+        return len(value) > 0
+    if isinstance(value, str):
+        return value != ""
+    return True
+
+
+def _frame_schema_v2(frame: Any) -> Any:
+    """从 ``TLabelFrame`` 或等价的 dict 取出 ``schema_v2``。"""
+    if isinstance(frame, Mapping):
+        return frame.get("schema_v2")
+    return getattr(frame, "schema_v2", None)
+
+
+def build_channels(
+    frames: Iterable[Any],
+    capabilities: Optional[Mapping[str, bool]] = None,
+    field_names: Optional[List[str]] = None,
+) -> List[Dict[str, str]]:
+    """生成 ``info.channels``：每个通道一条 ``{name, unit, source}``。
+
+    参数:
+        frames: ``TLabelFrame`` 序列，或含 ``schema_v2`` 键的 dict 序列
+        capabilities: 能力声明；某键显式为 ``False`` 时该通道判 ``unavailable``，
+            不再扫描帧。缺省 ``None`` 表示不信任能力声明、一律按帧扫描判定
+        field_names: 通道顺序；默认 ``SCHEMA_V2_FIELD_NAMES``
+
+    返回:
+        与 ``field_names`` 等长的 list，每项含 name / unit / source
+
+    判定规则:
+        1. 能力显式 ``False`` → ``unavailable``（该字段本来就不该有值）
+        2. 否则扫帧，找到第一个有效值就停：
+           在 ``DERIVED_CHANNELS`` 里 → ``derived``，否则 → ``measured``
+        3. 扫完全部帧都没有有效值 → ``unavailable``
+    """
+    names = field_names if field_names is not None else SCHEMA_V2_FIELD_NAMES
+    caps = capabilities or {}
+    frame_list = list(frames)
+
+    channels: List[Dict[str, str]] = []
+    for name in names:
+        if caps.get(name) is False:
+            source = "unavailable"
+        else:
+            source = "unavailable"
+            for frame in frame_list:
+                sv2 = _frame_schema_v2(frame)
+                if sv2 is None:
+                    continue
+                if _channel_has_value(_read_field(sv2, name)):
+                    source = "derived" if name in DERIVED_CHANNELS else "measured"
+                    break
+        channels.append(
+            {"name": name, "unit": CHANNEL_UNITS.get(name, "1"), "source": source}
+        )
+
+    return channels

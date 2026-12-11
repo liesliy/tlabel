@@ -39,7 +39,7 @@ except ImportError:
 
 from tlabel.core.types import TLabelData, TLabelFrame
 from tlabel.core.schema import TLabelSchemaV2, SCHEMA_V2_FIELD_NAMES
-from tlabel.converters._encoding import encode_schema_v2
+from tlabel.converters._encoding import build_channels, encode_schema_v2
 from tlabel.core.capabilities import normalize_capabilities
 
 
@@ -194,7 +194,9 @@ def _generate_info_json(
         "dtype": "float32",
         "shape": [tactile_dim],
         "type": "vector",
+        "names": list(SCHEMA_V2_FIELD_NAMES),
         "feature_names": list(SCHEMA_V2_FIELD_NAMES),
+        "channels_ref": "channels",
         "description": "TLabel Schema V2 tactile features (14 dimensions)",
     }
 
@@ -240,6 +242,14 @@ def _generate_info_json(
         "description": "Frame index within episode",
     }
 
+    # 通道三态声明（LeRobot #4469 方案）：让下游知道每一列该不该信。
+    # 定宽 float32 放不了 null，0.0 既可能是「测得零」也可能是「没测到」，
+    # 只有这份声明能区分这两件事。
+    caps = normalize_capabilities(
+        data.capabilities, source="lerobot_export", warn=False
+    )
+    channels = build_channels(data.frames, caps)
+
     # 顶层信息
     info = {
         "codebase_version": "lerobot-v2.1",
@@ -252,9 +262,8 @@ def _generate_info_json(
         "data_path": "data/chunk-000/episode_000000.parquet",
         "source_adapter": data.sensor_info.get("adapter", data.episode_info.get("source_adapter", "")),
         "sensor_info": data.sensor_info,
-        "capabilities": normalize_capabilities(
-            data.capabilities, source="lerobot_export", warn=False
-        ),
+        "capabilities": caps,
+        "channels": channels,
     }
 
     return info

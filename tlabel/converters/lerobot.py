@@ -27,8 +27,8 @@ except ImportError:
     )
 
 from tlabel.core.types import TLabelData, TLabelFrame
-from tlabel.core.schema import TLabelSchemaV2
-from tlabel.converters._encoding import encode_schema_v2
+from tlabel.core.schema import SCHEMA_V2_FIELD_NAMES, TLabelSchemaV2
+from tlabel.converters._encoding import build_channels, encode_schema_v2
 from tlabel.core.capabilities import filter_capabilities
 
 
@@ -169,6 +169,7 @@ def tlabel_to_lerobot(
             raise ValueError("TLabelData has no frames")
         sv2_per_frame = [f.schema_v2 for f in frames]
         feature_names = list(SCHEMA_V2_FIELD_NAMES)
+        caps_raw = tlabel_path.capabilities
     else:
         tlabel_path = Path(tlabel_path)
         with open(tlabel_path, "r", encoding="utf-8") as f:
@@ -183,6 +184,7 @@ def tlabel_to_lerobot(
             # 从第一帧的 schema_v2 推断
             sv2 = sv2_per_frame[0]
             feature_names = list(sv2.keys()) if sv2 else []
+        caps_raw = tlabel_data.get("capabilities", {}) or {}
 
     # 2. 读取现有 Parquet
     # 同 lerobot_to_tlabel：v2.1 是嵌套 chunk 目录，旧格式是平铺，用 rglob 兼容两者。
@@ -248,9 +250,15 @@ def tlabel_to_lerobot(
         "dtype": "float32",
         "shape": [len(feature_names)],
         "type": "vector",
+        "names": feature_names,
         "feature_names": feature_names,
+        "channels_ref": "channels",
         "description": "TLabel annotated tactile features (14 dimensions, Schema V2)",
     }
+
+    # 7a-2. 通道三态声明（LeRobot #4469 方案）。与 export 路径同一实现，
+    # 保证「从零创建」和「写回」产出的 channels 语义一致。
+    meta["channels"] = build_channels(frames, caps_raw, feature_names)
 
     # 7b. 触觉图像 shape（如果提供了 image_shape 或 adapter）
     if image_shape is None and adapter is not None:
