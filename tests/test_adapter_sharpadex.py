@@ -69,13 +69,17 @@ def _frame(**kw):
 
 
 def _make_dataset(root: Path, episodes, fps=30, segments=None,
-                  codebase="v2.1", with_video=False):
+                  codebase="v2.1", with_video=False, episodes_dir=False):
     """构造一个最小 LeRobot 数据集
 
     参数:
         episodes: list[list[np.ndarray(60,)]]
         segments: {episode_index: [(start, end, skill), ...]}
         codebase: "v2.1" 走取整模板；"v3.0" 走 file_index 模板
+        episodes_dir: 仅 v3.0 有意义。True 时写 ``meta/episodes/`` 分片，
+            并把所有 episode 合并进同一个 ``file-000.parquet``——这才是
+            v3.0 的真实布局，也是 ``episode_index`` 必须按行过滤的场景。
+            False 时不写分片，用于测试「v3.0 缺 meta/episodes 应报错」。
     """
     (root / "meta").mkdir(parents=True, exist_ok=True)
     (root / "data" / "chunk-000").mkdir(parents=True, exist_ok=True)
@@ -95,8 +99,11 @@ def _make_dataset(root: Path, episodes, fps=30, segments=None,
         "fps": fps,
         "chunks_size": 1000,
         "data_path": data_path,
-        "video_path": ("videos/chunk-{episode_chunk:03d}/{video_key}/"
-                       "episode_{episode_index:06d}.mp4"),
+        "video_path": (("videos/chunk-{episode_chunk:03d}/{video_key}/"
+                        "episode_{episode_index:06d}.mp4")
+                       if codebase == "v2.1" else
+                       ("videos/chunk-{chunk_index:03d}/{video_key}/"
+                        "file-{file_index:03d}.mp4")),
         "features": {
             "observation.tactile": {
                 "dtype": "float32",
@@ -135,9 +142,10 @@ def _make_dataset(root: Path, episodes, fps=30, segments=None,
         encoding="utf-8")
 
     # parquet
+    tables = []
     for ep_i, frames in enumerate(episodes):
         n = len(frames)
-        tbl = pa.table({
+        tables.append(pa.table({
             "observation.tactile": pa.array(
                 [list(map(float, f)) for f in frames],
                 type=pa.list_(pa.float32())),
@@ -147,13 +155,50 @@ def _make_dataset(root: Path, episodes, fps=30, segments=None,
             "episode_index": pa.array([ep_i] * n, type=pa.int64()),
             "task_index": pa.array([0] * n, type=pa.int64()),
             "subtask_index": pa.array([0] * n, type=pa.int64()),
-        })
-        if codebase == "v2.1":
+        }))
+
+    if codebase == "v2.1":
+        for ep_i, tbl in enumerate(tables):
             out = (root / "data" / "chunk-000" /
                    f"episode_{ep_i:06d}.parquet")
-        else:
-            out = (root / "data" / "chunk-000" / "file-000.parquet")
-        pq.write_table(tbl, str(out))
+            pq.write_table(tbl, str(out))
+    else:
+        # v3.0：一个 chunk 的多个 episode 打进同一个 file-XXX.parquet，
+        # 靠 episode_index 列区分。适配器必须按这一列过滤行，否则会把
+        # 整个 season 的帧当成一个 episode 输出。
+        out = (root / "data" / "chunk-000" / "file-000.parquet")
+        pq.write_table(pa.concat_tables(tables), str(out))
+
+        if episodes_dir:
+            ep_dir = root / "meta" / "episodes" / "chunk-000"
+            ep_dir.mkdir(parents=True, exist_ok=True)
+            n_eps = len(episodes)
+            lengths = [len(e) for e in episodes]
+            starts = [sum(lengths[:i]) for i in range(n_eps)]
+            cols = {
+                "episode_index": pa.array(range(n_eps), type=pa.int64()),
+                "tasks": pa.array([["Pick the ball"]] * n_eps,
+                                  type=pa.list_(pa.string())),
+                "length": pa.array(lengths, type=pa.int64()),
+                "data/chunk_index": pa.array([0] * n_eps, type=pa.int64()),
+                "data/file_index": pa.array([0] * n_eps, type=pa.int64()),
+                "dataset_from_index": pa.array(starts, type=pa.int64()),
+                "dataset_to_index": pa.array(
+                    [starts[i] + lengths[i] for i in range(n_eps)],
+                    type=pa.int64()),
+            }
+            for vk in ("observation.images.tactile_deform",
+                       "observation.images.tactile_raw"):
+                cols[f"videos/{vk}/chunk_index"] = pa.array(
+                    [0] * n_eps, type=pa.int64())
+                cols[f"videos/{vk}/file_index"] = pa.array(
+                    [0] * n_eps, type=pa.int64())
+                cols[f"videos/{vk}/from_timestamp"] = pa.array(
+                    [0.0] * n_eps, type=pa.float32())
+                cols[f"videos/{vk}/to_timestamp"] = pa.array(
+                    [lengths[i] / fps for i in range(n_eps)],
+                    type=pa.float32())
+            pq.write_table(pa.table(cols), str(ep_dir / "file-000.parquet"))
 
     if with_video:
         (root / "videos" / "chunk-000" /
@@ -639,6 +684,52 @@ class TestLoad:
         root = _make_dataset(tmp_path, [[_zero_frame()]], codebase="v3.0")
         with pytest.raises(ValueError, match="file_index|v3.0"):
             adapter.load(str(root))
+
+    def test_v30_merged_parquet_filters_rows(self, adapter, tmp_path):
+        """v3.0 把一个 chunk 的多个 episode 打进同一个 parquet。
+
+        2026-12-11 前的适配器只拿 episode_index 去定位视频和 meta，行循环
+        却不过滤：pry_nails_from_board 那个 season 的 12 个 episode、
+        12,262 帧全被当成 episode 0 输出，validate 报 TL-9.7-3 时间戳递减
+        11 处。这个测试锁住行过滤。
+        """
+        eps = [
+            [_zero_frame(), _frame(right_thumb_fz=5.0), _zero_frame()],
+            [_zero_frame(), _frame(right_index_fx=8.0)],
+        ]
+        root = _make_dataset(tmp_path, eps, codebase="v3.0",
+                             episodes_dir=True)
+
+        d0 = adapter.load(str(root), episode_index=0)
+        d1 = adapter.load(str(root), episode_index=1)
+
+        assert len(d0.frames) == 3
+        assert len(d1.frames) == 2
+
+        # 时间戳各自从 0 起、单调递增（不过滤时会接着上一个 episode 往下数）
+        for d in (d0, d1):
+            ts = [f.timestamp_s for f in d.frames]
+            assert ts == sorted(ts), f"时间戳非单调: {ts}"
+            assert ts[0] == pytest.approx(0.0, abs=1e-6)
+
+        # 帧内容确实来自各自的 episode
+        assert d0.frames[1].schema_v2.contact is True    # right_thumb
+        assert d1.frames[1].schema_v2.contact is True    # right_index
+
+    def test_v30_video_map_uses_file_index(self, tmp_path):
+        """v3.0 的多个 episode 可能全在 file-000.mp4。
+
+        此前拿 episode_index 当 file_index，episode 1 会去找 file-001.mp4，
+        找不到就静默退化成「没有视频」——episode 1~11 全部拿不到视频而不报错。
+        """
+        from tlabel.adapters.sharpadex import _load_episode_video_map
+
+        eps = [[_zero_frame()], [_zero_frame()], [_zero_frame()]]
+        root = _make_dataset(tmp_path, eps, codebase="v3.0",
+                             episodes_dir=True)
+        m = _load_episode_video_map(root / "meta",
+                                    "observation.images.tactile_deform")
+        assert m == {i: {"chunk_index": 0, "file_index": 0} for i in range(3)}
 
 
 # =============================================================================

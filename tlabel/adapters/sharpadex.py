@@ -85,8 +85,16 @@ Compliance Level:
     指令恒 0，直接拿 action 训练会学到错的东西。
   - ``observation.state.joint_torque`` 除 README 说的躯干 58-64 恒零外，
     第 23 维在 4/12 episode 也恒零。
-  - ``observation.images.tactile_deform`` 在实测 episode 里全黑
-    （mean=0.000 / std=0.004），是空占位视频，只有 ``tactile_raw`` 可用。
+  - ``observation.images.tactile_deform`` 是**稀疏信号**，不是空占位。
+    接触时每根手指给出一个形变 blob，未接触时为全黑。2026-12-11 在
+    ``pry_nails_from_board/season_POC22018`` 全 12,262 帧上实测：69.7%
+    的帧有内容、峰值灰度 217；同 season 8 个任务的 deform 视频
+    16.8~355.6 MB，无一为空。2026-12-03 曾据「episode 开头 4 秒全黑」
+    判定它是空占位——那是把未接触阶段当成了整段。
+  - v3.0 的 Hub 发布版**省略了** ``tactile_raw``（数据集卡原文：
+    "optional auxiliary camera views and raw high-bitrate tactile streams
+    are omitted from this Hub release"）。所以 v3.0 只有 deform 可用，
+    写死 ``video_key="tactile_raw"`` 会让 v3.0 永远拿到 missing。
 """
 
 import json
@@ -397,6 +405,41 @@ def _load_episode_file_map(meta_dir: Path) -> Dict[int, Dict[str, int]]:
     return out
 
 
+def _load_episode_video_map(meta_dir: Path, video_key: str
+                            ) -> Dict[int, Dict[str, int]]:
+    """v3.0 的 ``meta/episodes/`` 分片 → 某一视频路的
+    ``{episode_index: {chunk_index, file_index}}``
+
+    每一路视频在分片里各有一组列，列名形如
+    ``videos/observation.images.tactile_deform/chunk_index`` 与
+    ``.../file_index``。**不能复用 data 的那一组**：data 和 video 的
+    file_index 是各自独立编号的，混用会读到别的文件。
+    """
+    out: Dict[int, Dict[str, int]] = {}
+    ep_dir = meta_dir / "episodes"
+    if not ep_dir.is_dir():
+        return out
+    prefix = f"videos/{video_key}/"
+    for p in sorted(ep_dir.rglob("*.parquet")):
+        try:
+            tbl = pq.read_table(str(p))
+        except Exception:
+            continue
+        names = set(tbl.schema.names)
+        if "episode_index" not in names:
+            continue
+        ci, fi = prefix + "chunk_index", prefix + "file_index"
+        if ci not in names or fi not in names:
+            continue
+        cols = tbl.to_pydict()
+        for i, ep in enumerate(cols["episode_index"]):
+            out[int(ep)] = {
+                "chunk_index": int(cols[ci][i]),
+                "file_index": int(cols[fi][i]),
+            }
+    return out
+
+
 def _resolve_dataset_root(file_path: Path) -> Path:
     """把传入路径规整成"含 meta/info.json 的数据集根目录"
 
@@ -472,24 +515,45 @@ def _phase_for(frame_idx: int, contact: bool,
 #  tactile_raw 视频：10 指指尖图像拼图
 # =============================================================================
 
-# 实测布局：2 行 × 5 列，每 tile 320×240，整图 1600×480。
-# 行 = 手（row 0 left / row 1 right），列 = 指（thumb/index/middle/ring/little）。
-# 验证方法：对每 tile 算帧间 std 下降量，只有 [row1][col0] 与 right_thumb
-# 的力曲线同步（frame 195/229/248/300 的 std 下降 -1.43/-1.67/-1.90/-1.95，
-# 对应力 13.32/18.84/20.81/19.55）。用"亮斑强度"或 Laplacian 峰值定位会失败，
-# 因为传感器表面本身有固定棋盘格纹路，静态结构盖过接触信号。
+# 布局固定是 2 行 × 5 列：行 = 手（row 0 left / row 1 right），
+# 列 = 指（thumb/index/middle/ring/little）。**但整图尺寸随视频路不同**，
+# 所以 tile 尺寸不能硬编码：
+#
+#   tactile_raw     1600×480 → 每 tile 320×240（指尖相机画面）
+#   tactile_deform  1200×480 → 每 tile 240×240（形变场）
+#
+# 早先写死 320×240 时，只有 raw 能正确切图；换成 deform 后 5 列会切到
+# x=1600 之外（越界后 numpy 静默返回空切片），每个 tile 都算不出面积。
+#
+# 行/列映射的验证方法（raw）：对每 tile 算帧间 std 下降量，只有
+# [row1][col0] 与 right_thumb 的力曲线同步（frame 195/229/248/300 的
+# std 下降 -1.43/-1.67/-1.90/-1.95，对应力 13.32/18.84/20.81/19.55）。
+# 用"亮斑强度"或 Laplacian 峰值定位会失败，因为传感器表面本身有固定
+# 棋盘格纹路，静态结构盖过接触信号。
 _TILE_ROWS = 2
 _TILE_COLS = 5
-_TILE_H = 240
-_TILE_W = 320
 
-_TILE_SLICES: Dict[Tuple[str, str], Tuple[slice, slice]] = {}
-for _r, _hand in enumerate(_SHARPA_HANDS):
-    for _c, _finger in enumerate(_SHARPA_FINGERS):
-        _TILE_SLICES[(_hand, _finger)] = (
-            slice(_r * _TILE_H, (_r + 1) * _TILE_H),
-            slice(_c * _TILE_W, (_c + 1) * _TILE_W),
-        )
+
+def _tile_slices(tile_w: int, tile_h: int
+                 ) -> Dict[Tuple[str, str], Tuple[slice, slice]]:
+    """按实际 tile 尺寸生成 10 个指尖的切片区间"""
+    out: Dict[Tuple[str, str], Tuple[slice, slice]] = {}
+    for r, hand in enumerate(_SHARPA_HANDS):
+        for c, finger in enumerate(_SHARPA_FINGERS):
+            out[(hand, finger)] = (
+                slice(r * tile_h, (r + 1) * tile_h),
+                slice(c * tile_w, (c + 1) * tile_w),
+            )
+    return out
+
+
+#: 视频路优先级。v3.0 Hub 发布版省略了 tactile_raw，v2.1 两者都有。
+#: deform 在前：它是形变场本身，基线全黑，接触区域直接是亮 blob，
+#: 比 raw 的棋盘格纹路干净得多（raw 的全局 std 接触时只升 5.6%）。
+_VIDEO_KEY_PREFERENCE: Tuple[str, ...] = (
+    "observation.images.tactile_deform",
+    "observation.images.tactile_raw",
+)
 
 # ── 视频特征阈值 ──
 # 逐像素与基线的绝对差超过该灰度值才算"该像素发生了变化"。
@@ -499,34 +563,45 @@ _DIFF_PIXEL_THRESHOLD = 15.0
 
 
 class _TactileRawReader:
-    """``observation.images.tactile_raw`` 的逐帧 tile 特征提取
+    """指尖触觉视频的逐帧 tile 特征提取（``tactile_deform`` / ``tactile_raw``）
 
-    视频是 10 个指尖相机画面的拼图，不是形变场，不能套用 daimon 的
-    deformation/shear 特征函数。这里按 tile 做**逐像素与基线的差异**：
+    两种视频共用同一套 tile 布局（2 行 × 5 列），但**整图尺寸不同**，
+    tile 尺寸从视频实际宽高除以 (5, 2) 得到，见 ``_tile_slices``。
 
-    - ``area``：|frame - baseline| > 15 的像素比例（0-1）
-      接触时指尖弹性体被压出形变，大片像素灰度改变；空手时只剩
-      压缩噪声。实测 episode 0 的 right_thumb：空手 area=0.0000，
-      抓稳 area=0.56，释放后 0.03-0.08。
-    - ``rms`` ：|frame - baseline| 的均方根（灰度级 0-255）
+    每 tile 输出三个特征，都是**与基线的差异**而不是原始像素：
+
+    - ``area``：|frame - baseline| > 阈值的像素比例（0-1）
+      接触时弹性体被压出形变，大片像素灰度改变；空手时只剩压缩噪声。
+      实测 episode 0 的 right_thumb：空手 area=0.0000，抓稳 area=0.56，
+      释放后 0.03-0.08。
+    - ``rms``：|frame - baseline| 的均方根（灰度级 0-255）
       同时反映形变面积和形变深度。
+    - ``centroid``：差异场的质心，**tile 内归一化坐标 (x, y) ∈ [0,1]**，
+      原点在 tile 左上角、x 向右、y 向下。有效像素少于 ``min_pixels``
+      时返回 None——1~2 个噪声像素算出来的质心没有意义。
 
-    为什么不用全局 std 或 Laplacian：实测接触时 right_thumb 的
-    std 只从 32.69 升到 34.53（+5.6%），Laplacian 方差变化不到 10%，
-    和压缩噪声同量级；而逐像素差异是 20 倍以上的变化。全局统计量
-    被传感器固定的棋盘格纹路稀释了。
+    ``centroid`` 是 TL-5.2-7 明确允许保留在 ``sensor_specific`` 的
+    像素/归一化坐标。**不能**填进 ``contact_centroid``：那是 mm 字段
+    （TL-5.2-2），没有「成像圆直径 vs 画布宽度」的标定就换算不出来。
 
-    基线取**前 30 帧**逐 tile 的像素均值。实测每个 episode 前约
-    190 帧是空手接近阶段，前 30 帧一定是无接触状态。
+    为什么用逐像素差异而不是全局 std：``tactile_raw`` 表面有固定棋盘格
+    纹路，实测接触时全局 std 只从 32.69 升到 34.53（+5.6%），Laplacian
+    方差变化不到 10%，和压缩噪声同量级；而逐像素差异是 20 倍以上的变化。
+    ``tactile_deform`` 的基线本来就是全黑，差异场就是形变场本身。
+
+    基线取**前 30 帧**逐 tile 的像素均值。实测每个 episode 前约 190 帧
+    是空手接近阶段，前 30 帧一定是无接触状态。deform 视频在这些帧上是
+    纯黑，基线自然为 0。
     """
 
     def __init__(self, video_path: Path, baseline_frames: int = 30,
-                 diff_threshold: float = _DIFF_PIXEL_THRESHOLD):
+                 diff_threshold: float = _DIFF_PIXEL_THRESHOLD,
+                 min_pixels_ratio: float = 0.002):
         try:
             import cv2
         except ImportError as e:  # pragma: no cover
             raise ImportError(
-                "读取 tactile_raw 需要 opencv-python: pip install opencv-python"
+                "读取触觉视频需要 opencv-python: pip install opencv-python"
             ) from e
         self._cv2 = cv2
         self.path = Path(video_path)
@@ -534,8 +609,25 @@ class _TactileRawReader:
         if not self.cap.isOpened():
             raise IOError(f"无法打开视频: {self.path}")
         self.n_frames = int(self.cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+        # ── 从实际尺寸推导 tile 尺寸，不硬编码 ──
+        self.width = int(self.cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+        self.height = int(self.cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+        if self.width <= 0 or self.height <= 0:
+            raise IOError(f"读不到视频尺寸: {self.path}")
+        if self.width % _TILE_COLS or self.height % _TILE_ROWS:
+            raise IOError(
+                f"视频尺寸 {self.width}×{self.height} 无法均分为 "
+                f"{_TILE_COLS}×{_TILE_ROWS} 个 tile"
+            )
+        self.tile_w = self.width // _TILE_COLS
+        self.tile_h = self.height // _TILE_ROWS
+        self._slices = _tile_slices(self.tile_w, self.tile_h)
+
         self.baseline_frames = baseline_frames
         self.diff_threshold = float(diff_threshold)
+        # 面积占比下限，低于它认为「没有可信接触斑块」，质心返回 None
+        self.min_pixels = max(20, int(min_pixels_ratio * self.tile_w * self.tile_h))
         self._baseline: Optional[Dict[Tuple[str, str], np.ndarray]] = None
         self._head: List[np.ndarray] = []
         self._cursor = 0
@@ -551,7 +643,7 @@ class _TactileRawReader:
         if self._baseline is not None:
             return
         acc: Dict[Tuple[str, str], List[np.ndarray]] = {
-            k: [] for k in _TILE_SLICES
+            k: [] for k in self._slices
         }
         while len(self._head) < self.baseline_frames:
             ok, frame = self.cap.read()
@@ -559,7 +651,7 @@ class _TactileRawReader:
                 break
             self._head.append(frame)
             g = self._gray(frame)
-            for key, (ys, xs) in _TILE_SLICES.items():
+            for key, (ys, xs) in self._slices.items():
                 acc[key].append(g[ys, xs])
             self._cursor += 1
         if not self._head:
@@ -570,20 +662,30 @@ class _TactileRawReader:
         }
 
     def _tile_diff(self, g: np.ndarray, key: Tuple[str, str]
-                   ) -> Optional[Dict[str, float]]:
+                   ) -> Optional[Dict[str, Any]]:
         b = self._baseline.get(key) if self._baseline else None
         if b is None:
             return None
-        ys, xs = _TILE_SLICES[key]
+        ys, xs = self._slices[key]
         d = np.abs(g[ys, xs] - b)
-        area = float((d > self.diff_threshold).mean())
+        mask = d > self.diff_threshold
+        area = float(mask.mean())
         rms = float(np.sqrt(float((d * d).mean())))
-        return {"area": area, "rms": rms}
+
+        centroid: Optional[List[float]] = None
+        if int(mask.sum()) >= self.min_pixels:
+            yy, xx = np.nonzero(mask)
+            # 归一化到 tile 内 [0,1]；减 1 是为了让最右/最下像素恰好取到 1.0
+            centroid = [
+                round(float(xx.mean()) / max(self.tile_w - 1, 1), 6),
+                round(float(yy.mean()) / max(self.tile_h - 1, 1), 6),
+            ]
+        return {"area": area, "rms": rms, "centroid": centroid}
 
     # ── 对外 ──
 
     def read_next(self, keys: Optional[List[Tuple[str, str]]] = None
-                  ) -> Optional[Dict[Tuple[str, str], Dict[str, float]]]:
+                  ) -> Optional[Dict[Tuple[str, str], Dict[str, Any]]]:
         """按顺序读下一帧，返回指定 tile 的差异特征；读完返回 None
 
         ``keys`` 为 None 时算全部 10 个 tile。传入手上有力的手指列表可以
@@ -601,11 +703,11 @@ class _TactileRawReader:
         prev = list(self._prev_active)
         targets = set(keys or []) | set(prev)
         if not targets:
-            targets = set(_TILE_SLICES)
+            targets = set(self._slices)
         self._prev_active = list(keys or [])
 
         g = self._gray(frame)
-        feats: Dict[Tuple[str, str], Dict[str, float]] = {}
+        feats: Dict[Tuple[str, str], Dict[str, Any]] = {}
         for key in targets:
             f = self._tile_diff(g, key)
             if f is not None:
@@ -812,6 +914,171 @@ class SharpaDexAdapter(DataAdapterBase):
         },
     ]
 
+    def get_sensor_specific_meta(self) -> Dict[str, Dict[str, Any]]:
+        """``sensor_specific`` 每个键的元数据（TL-9.5-2 / TL-9.5-3）
+
+        不覆盖这个方法时，serialize 层只能把裸值原样带过，Extended 校验
+        会报 ``SENSOR_SPECIFIC_UNSTRUCTURED``（TL-9.5-3）。这里逐个写清
+        ``unit`` / ``definition``，让下游不用猜。
+
+        有两个键必须解释清楚，否则下游一定会误用：
+
+        - ``contact_centroid_finger_ordinal``：坐标是**手指序位**，不是 mm。
+          序位空间没有长度量纲（TL-5.7-1），拿它算 mm/s 或物体位移都是错的。
+        - ``elastomer_*``：弹性体形变，TL-6.4-1 明确不是物体形变。
+        """
+        ns = "sharpadex"
+        return {
+            "task": {
+                "unit": "1",
+                "definition": "数据集原始 task 文本与 instruction 的拼接，"
+                              "只作上下文，不是物理量",
+                "namespace": ns,
+            },
+            "episode_index": {
+                "unit": "1",
+                "definition": "源数据集 episode 序号（SharpaDex-v1.0 的 "
+                              "episode_index 列）",
+                "namespace": ns,
+            },
+            "subtask_index": {
+                "unit": "1",
+                "definition": "meta/subtasks.parquet 中的子任务序号",
+                "namespace": ns,
+            },
+            "contact_centroid_space": {
+                "unit": "1",
+                "definition": "contact_centroid_finger_ordinal 的坐标空间标识，"
+                              "固定为 finger_ordinal",
+                "namespace": ns,
+            },
+            "contact_centroid_finger_ordinal": {
+                # TL-4.2-1 只允许附录 A 的枚举单位，序位空间无量纲，
+                # 所以 unit 写 "1"，「不是 mm」这件事写进 definition。
+                "unit": "1",
+                "definition": "10 指序位空间中的接触中心：x = 指序号/5、"
+                              "y = 手序号/2，均归一化到 0-1。序位空间没有"
+                              "长度量纲，**不是 mm**，不能当物理接触位置，"
+                              "也不能用它的位移算 slip（TL-5.7-1）",
+                "namespace": ns,
+            },
+            "contact_centroid_unit": {
+                "unit": "1",
+                "definition": "对 contact_centroid_finger_ordinal 单位的自述",
+                "namespace": ns,
+            },
+            "slip_velocity_finger_ordinal": {
+                "unit": "1",
+                "definition": "质心在序位空间中的移动速率。序位空间无量纲，"
+                              "**不等于 mm/s**，只能作为「有没有相对滑动」的"
+                              "定性信号（TL-5.7-3）",
+                "namespace": ns,
+            },
+            "slip_velocity_unit": {
+                "unit": "1",
+                "definition": "对 slip_velocity_finger_ordinal 单位的自述",
+                "namespace": ns,
+            },
+            "force_change_ratio": {
+                "unit": "1",
+                "definition": "本帧最大指力相对前一帧的相对变化率 "
+                              "|F_t - F_{t-1}| / max(F_{t-1}, eps)",
+                "namespace": ns,
+            },
+            "elastomer_deformation_area_ratio": {
+                "unit": "1",
+                "definition": "受力最大那指的弹性体形变像素占比（逐像素与"
+                              "基线差异超过阈值）。TL-6.4-2 要求把弹性体形变"
+                              "记入 sensor_specific，不是 object_deformation",
+                "namespace": ns,
+            },
+            "elastomer_contact_centroid_normalized": {
+                "unit": "1",
+                "definition": "该指形变场质心在该指 tile 内的归一化坐标 "
+                              "[x, y]，原点在 tile 左上角。TL-5.2-7 允许把"
+                              "像素/归一化坐标保留在 sensor_specific；"
+                              "没有成像圆标定，**不能**换算成 contact_centroid "
+                              "的 mm",
+                "namespace": ns,
+            },
+            "elastomer_contact_centroid_unit": {
+                "unit": "1",
+                "definition": "对 elastomer_contact_centroid_normalized "
+                              "单位的自述",
+                "namespace": ns,
+            },
+            "per_finger_video": {
+                "unit": "1",
+                "definition": "逐指视频特征 {手_指: {area, rms, centroid}}，"
+                              "与 elastomer_* 同源，area 为 ratio、rms 为"
+                              "灰度级 0-255、centroid 为 tile 内归一化坐标",
+                "namespace": ns,
+            },
+            "per_finger": {
+                "unit": "1",
+                "definition": "逐指 {force_norm, torque_norm}，直接来自 "
+                              "observation.tactile 的 60 维（10 指 × 6 轴）；"
+                              "force_norm 单位 N、torque_norm 单位 N.m",
+                "namespace": ns,
+            },
+            "object_deformation_source": {
+                "unit": "1",
+                "definition": "object_deformation 置 null 的参照来源。恒 null "
+                              "是因为数据集不提供被操作物体的形变测量，"
+                              "不是缺数据，也不受触觉视频有无内容影响",
+                "namespace": ns,
+            },
+            "object_deformation_unit": {
+                "unit": "1",
+                "definition": "object_deformation 若填时应使用的单位。"
+                              "本数据集恒 null",
+                "namespace": ns,
+            },
+            "force_vector_finger": {
+                "unit": "1",
+                "definition": "force_vector 取自哪一根手指（取力最大的那指）",
+                "namespace": ns,
+            },
+            "force_vector_frame": {
+                "unit": "1",
+                "definition": "力矢量的表达坐标系，固定 fingertip_elastomer_local",
+                "namespace": ns,
+            },
+            "force_unit": {
+                "unit": "1",
+                "definition": "力的单位声明，固定 N",
+                "namespace": ns,
+            },
+            "torque_unit": {
+                "unit": "1",
+                "definition": "力矩的单位声明，固定 N·m",
+                "namespace": ns,
+            },
+            "contact_threshold_n": {
+                "unit": "N",
+                "definition": "判定接触的法向力阈值",
+                "namespace": ns,
+            },
+            "phase_source": {
+                "unit": "1",
+                "definition": "manipulation_phase 的来源；annotation_segment "
+                              "表示由数据集分段标注推出",
+                "namespace": ns,
+            },
+            "video_source": {
+                "unit": "1",
+                "definition": "本 episode 实际使用的触觉视频路；"
+                              "disabled / missing / unavailable 表示没有视频",
+                "namespace": ns,
+            },
+            "texture_class_source": {
+                "unit": "1",
+                "definition": "texture_class 的来源；None 表示未判出"
+                              "（触觉图像只反映形变区域，不反映表面材质）",
+                "namespace": ns,
+            },
+        }
+
     def get_field_provenance(self) -> Optional[Dict[str, Dict[str, Any]]]:
         """五个字段的来源。contact_centroid 恒 None，不写条目。"""
         return self.FIELD_PROVENANCE
@@ -997,27 +1264,52 @@ class SharpaDexAdapter(DataAdapterBase):
         else:
             schema.confidence = 0.75
 
-        # ── 视频派生：object_deformation ──
-        # ``tactile_deform`` 实测 459 帧全黑（mean=0, std=0），是空占位视频；
-        # 只能用 ``tactile_raw`` 的逐像素差异。
+        # ── 视频派生：弹性体形变（TL-6.4-2 的义务，不是可选优化） ──
         #
-        # 有视频时接触帧能给出形变比例，但等级仍是 L3：
-        #   - texture_class 判不出来（见 _TactileRawReader 的说明，图像证据
-        #     只反映形变区域，不反映表面材质）
+        # TL-6.4-2 原文："A producer that measures sensor elastomer
+        # deformation MUST record it as a derived feature in
+        # ``sensor_specific``, not as ``object_deformation``."
+        #
+        # 所以这两个量**必须**落进 sensor_specific：
+        #   - elastomer_deformation_area_ratio：弹性体发生灰度变化的像素比例
+        #   - elastomer_contact_centroid_normalized：该指形变场质心，
+        #     tile 内归一化 0-1（TL-5.2-7 允许保留像素/归一化坐标）
+        #
+        # 而 ``object_deformation`` 仍置 null：TL-6.4-1 明确"弹性体形变
+        # 不是物体形变"，且本数据集不提供被操作物体的几何与形变测量。
+        # 这个 null 与被操作物体无关，**不因为视频有没有内容而改变**。
+        #
+        # 等级仍是 L3，不因视频可用而升 L4：
+        #   - texture_class 判不出来（图像证据只反映形变区域，不反映材质）
         #   - temperature 数据集没有温度传感器
-        # 所以 Optional 维度并没有填满，不能声明 L4。
+        #
+        # 2026-12-11 修正：此前注释写"``tactile_deform`` 实测 459 帧全黑，
+        # 是空占位视频"。实测同一 season 12,262 帧中 69.7% 有内容、峰值
+        # 灰度 217，它是**稀疏信号**（接触时有 blob、未接触全黑），不是
+        # 空占位。原结论来自只看 episode 开头 4 秒的未接触阶段。
         video_feats = raw_frame_data.get("video_features")
-        if video_feats:
+        if video_feats and _stats_out is not None and len(_stats_out) > 1:
+            # 只统计「手上有力」的那几指。整帧取最大会把没接触的手指也
+            # 算进来——deform 视频全黑时 area=0 不影响，但 raw 视频有
+            # 压缩噪声，会给出非零 area。
             areas = [video_feats[k]["area"] for k in active_keys
                      if k in video_feats]
             if areas:
-                # 指尖弹性体表面发生灰度变化的像素比例。这是**传感器
-                # 弹性体的形变**，TL-6.4-1 明确排除在 object_deformation
-                # 之外（"Deformation of the sensor's elastomer is NOT
-                # object deformation"）。置 null，值留在 sensor_specific。
-                if _stats_out is not None and len(_stats_out) > 1:
-                    _stats_out[1]["elastomer_deformation_area_ratio"] = \
-                        round(float(max(areas)), 6)
+                _stats_out[1]["elastomer_deformation_area_ratio"] = \
+                    round(float(max(areas)), 6)
+
+            # 质心只取「受力最大那指」，和 force_vector / normal_force
+            # 锚定同一根手指，下游能把这几个数放在一起看。
+            # 多指接触时逐指结果在 per_finger_video 里。
+            if top_key in video_feats:
+                c = video_feats[top_key].get("centroid")
+                if c is not None:
+                    _stats_out[1]["elastomer_contact_centroid_normalized"] = c
+
+            _stats_out[1]["per_finger_video"] = {
+                f"{h}_{f}": video_feats[(h, f)]
+                for (h, f) in active_keys if (h, f) in video_feats
+            }
 
         return schema
 
@@ -1093,19 +1385,32 @@ class SharpaDexAdapter(DataAdapterBase):
         target_ep = int(episode_index if episode_index is not None else 0)
         ep_segments = segments.get(target_ep, [])
 
-        # ── tactile_raw 视频（可选） ──
-        # tactile_deform 实测 459 帧全黑（mean=0, std=0），是空占位视频，
-        # 不能用来算形变/纹理。可用的只有 tactile_raw。
-        video_key = kwargs.get("video_key", "observation.images.tactile_raw")
+        # ── 触觉视频（可选） ──
+        # 两个候选：``tactile_deform``（形变场，稀疏信号）与
+        # ``tactile_raw``（指尖相机原图）。v3.0 的 Hub 发布版省略了
+        # tactile_raw，v2.1 两者都有。默认按优先级探测可用那一路，
+        # 不写死 key——写死会让另一种布局静默拿到 missing。
+        video_key = kwargs.get("video_key")
         use_video = kwargs.get("use_video", True)
         reader: Optional[_TactileRawReader] = None
         video_note = "disabled"
         if use_video:
             try:
-                vpath = self._video_path(root, info, target_ep, video_key)
+                if video_key is None:
+                    video_key = _VIDEO_KEY_PREFERENCE[0]
+                    for cand in _VIDEO_KEY_PREFERENCE:
+                        if self._video_path(root, meta_dir, info,
+                                            target_ep, cand).is_file():
+                            video_key = cand
+                            break
+                vpath = self._video_path(root, meta_dir, info, target_ep,
+                                         video_key)
                 if vpath.is_file():
                     reader = _TactileRawReader(vpath)
-                    video_note = f"{video_key} ({reader.n_frames} frames)"
+                    video_note = (
+                        f"{video_key} ({reader.n_frames} frames, "
+                        f"{reader.width}x{reader.height}, "
+                        f"tile {reader.tile_w}x{reader.tile_h})")
                 else:
                     video_note = f"missing: {vpath.name}"
             except Exception as e:      # 视频坏了不该让整条链路失败
@@ -1155,11 +1460,27 @@ class SharpaDexAdapter(DataAdapterBase):
                 tix = (np.asarray(d["task_index"], dtype=np.int64).reshape(-1)
                        if "task_index" in d else np.zeros(n_rows, dtype=np.int64))
 
-                if first_task_index is None and len(tix):
-                    first_task_index = int(tix[0])
-                    task_desc = tasks.get(first_task_index, "unknown task")
+                if first_task_index is None:
+                    # 取目标 episode 第一行的 task_index。v3.0 合并文件里
+                    # tix[0] 属于文件里的第一个 episode，不一定是我们要的。
+                    idx0 = 0
+                    if ep_col is not None:
+                        hit = np.nonzero(ep_col == target_ep)[0]
+                        idx0 = int(hit[0]) if len(hit) else -1
+                    if idx0 >= 0 and len(tix):
+                        first_task_index = int(tix[idx0])
+                        task_desc = tasks.get(first_task_index, "unknown task")
 
                 for k in range(n_rows):
+                    # v3.0 把一个 chunk 的多个 episode 打进同一个
+                    # file-XXX.parquet，必须按 episode_index 列过滤。
+                    # 不过滤会把整个 season 的帧当成一个 episode 输出：
+                    # 实测 12 个 episode 的 12,262 帧全被当作 episode 0，
+                    # 校验报 TL-9.7-3 时间戳递减 11 处。
+                    # v2.1 每 episode 一个文件，这一列恒等于 target_ep，
+                    # 过滤是空操作，不影响旧布局。
+                    if ep_col is not None and int(ep_col[k]) != target_ep:
+                        continue
                     # 视频与 parquet 行按顺序一一推进。视频帧数比行数少时
                     # 后续帧拿不到特征，宁可返回 None 也不错位对齐。
                     # 只算上一帧有受力的 tile（内部再并上一帧集合），
@@ -1237,6 +1558,13 @@ class SharpaDexAdapter(DataAdapterBase):
                                 "force_change_ratio"),
                             "elastomer_deformation_area_ratio": aux.get(
                                 "elastomer_deformation_area_ratio"),
+                            # 形变场质心，tile 内归一化 0-1。
+                            # TL-5.2-7：不是 mm，只能留在 sensor_specific。
+                            "elastomer_contact_centroid_normalized": aux.get(
+                                "elastomer_contact_centroid_normalized"),
+                            "elastomer_contact_centroid_unit": (
+                                "tile_normalized (0-1), not mm"),
+                            "per_finger_video": aux.get("per_finger_video"),
                             # object_deformation 在 Schema 里恒 null，这里
                             # 标明 sensor_specific 里哪个是它的来源
                             "object_deformation_source": (
@@ -1368,20 +1696,41 @@ class SharpaDexAdapter(DataAdapterBase):
         rel = _format_template(template, episode_index, chunks_size, extra)
         return root / rel
 
-    def _video_path(self, root: Path, info: Dict[str, Any],
+    def _video_path(self, root: Path, meta_dir: Path, info: Dict[str, Any],
                     episode_index: int, video_key: str) -> Path:
         """按 info.json 的 video_path 模板定位某个视频
 
-        模板形如 ``videos/chunk-{episode_chunk:03d}/{video_key}/
-        episode_{episode_index:06d}.mp4``。``{video_key}`` 是字符串字段，
-        先单独替换，剩下的数字占位符交给 ``_format_template``。
+        v2.1 模板是 ``videos/chunk-{episode_chunk:03d}/{video_key}/
+        episode_{episode_index:06d}.mp4``，取整就能算。
+
+        v3.0 模板是 ``videos/chunk-{chunk_index:03d}/{video_key}/
+        file-{file_index:03d}.mp4``——一个文件装多个 episode。**不能拿
+        episode_index 当 file_index**：实测该 season 的 12 个 episode 全在
+        file-000.mp4 里，按 episode_index 算会让 episode 1~11 去找
+        file-001.mp4 ~ file-011.mp4（都不存在），于是静默退化成「没有
+        视频」，接触质心、形变面积全部丢失，且不报错。所以必须查
+        ``meta/episodes/`` 分片里的 ``videos/{video_key}/file_index``。
         """
         template = info.get("video_path")
         if not template:
             return root / "__no_video_template__"
         chunks_size = int(info.get("chunks_size", 1000))
         tpl = template.replace("{video_key}", video_key)
-        return root / _format_template(tpl, episode_index, chunks_size)
+
+        extra: Dict[str, int] = {}
+        if "{file_index" in tpl or "{chunk_index" in tpl:
+            rec = _load_episode_video_map(meta_dir, video_key).get(
+                episode_index) or {}
+            if not rec:
+                # 分片里没有这一路（该 season 没录这个视频），交给
+                # _format_template 抛清晰错误，由调用方 catch 成
+                # "unavailable"，不影响整条链路。
+                raise ValueError(
+                    f"meta/episodes/ 里找不到 {video_key} 的 "
+                    f"chunk_index/file_index（episode {episode_index}）"
+                )
+            extra = rec
+        return root / _format_template(tpl, episode_index, chunks_size, extra)
 
     # ─── 批量加载 ────────────────────────────────────────────────────────
 
@@ -1433,4 +1782,8 @@ class SharpaDexAdapter(DataAdapterBase):
             # v3.0：来源声明与坐标系随数据走，桥接层自动读取
             field_provenance=self.get_field_provenance(),
             frames_of_reference=self.get_frames_of_reference(),
+            # TL-9.5-2 / TL-9.5-3：sensor_specific 每个键的 unit 与
+            # definition。不传这一项，serialize 层只能把裸值原样带过，
+            # Extended 校验会报 SENSOR_SPECIFIC_UNSTRUCTURED。
+            sensor_specific_meta=self.get_sensor_specific_meta(),
         )

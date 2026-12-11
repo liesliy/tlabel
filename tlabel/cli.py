@@ -15,6 +15,7 @@ v0.24.0 更新: 新增 template 命令（场景模板 list / validate）
 
 import sys
 import json
+import inspect
 import argparse
 from pathlib import Path
 from typing import Optional, List, Dict, Any, Tuple
@@ -791,7 +792,7 @@ def _export_kwargs(args, exporter_id: str, task_override=None) -> dict:
             "adapter_name": args.adapter,
             "task": args.task or task_override or "task",
             "task_description": args.task_description or "",
-            "episode_index": args.episode_index,
+            "episode_index": args.episode_index or 0,
         }
 
     if exporter_id == "lerobot":
@@ -953,11 +954,31 @@ def cmd_export(args):
     print(f"  格式:   {spec.id}")
     if args.task:
         print(f"  任务:   {args.task}")
+    if getattr(args, "episode_index", None) is not None:
+        print(f"  Episode: {args.episode_index}")
     print("=" * 60)
 
     try:
         adapter = adapter_cls()
-        data = adapter.load(args.input)
+        # ``--episode-index`` 必须传给适配器。此前只把它塞进了导出器
+        # （写进产物元数据），适配器始终用默认 0——于是
+        # ``tlabel export --episode-index 5`` 导出的还是 episode 0 的帧，
+        # 而且不报错。v3.0 的一个 parquet 装多个 episode，适配器要靠这个
+        # 参数过滤行，不传就等于静默导出错数据。
+        load_kwargs = {}
+        if getattr(args, "episode_index", None) is not None:
+            # 用签名判断适配器收不收这个参数，不要用 ``try/except TypeError``：
+            # 那会把适配器内部真正的 TypeError（类型写错、参数传错）一并吞掉，
+            # 再拿默认参数跑一遍，静默得出「看起来成功」的错误结果。
+            try:
+                _params = inspect.signature(adapter.load).parameters
+            except (TypeError, ValueError):
+                _params = {}
+            if "episode_index" in _params or any(
+                    p.kind is inspect.Parameter.VAR_KEYWORD
+                    for p in _params.values()):
+                load_kwargs["episode_index"] = int(args.episode_index)
+        data = adapter.load(args.input, **load_kwargs)
     except Exception as e:
         print(f"❌ 加载失败: {e}")
         return 1
@@ -1190,8 +1211,8 @@ def main():
         help="任务描述",
     )
     p_export.add_argument(
-        "--episode-index", type=int, default=0,
-        help="Episode 编号（默认 0）",
+        "--episode-index", type=int, default=None,
+        help="Episode 编号（默认 0；会透传给适配器）",
     )
     p_export.add_argument(
         "--sensor", default=None,

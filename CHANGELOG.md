@@ -6,6 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Entries before 0.26.0 are written in Chinese; from 0.26.0 onward, entries are in English to match the conventions of the GitHub community.
 
+## [Unreleased]
+
+**`sharpadex`: v3.0 datasets were silently mis-exported, and `export
+--episode-index` was never passed to any adapter.** Both defects were found
+while running the adapter against the real SharpaDex-v1.0 release (12
+episodes, 12,262 frames); the 0.26.2 suite stayed green through both.
+
+### Fixed
+
+- **`export --episode-index N` exported episode 0.** `cmd_export` called
+  `adapter.load(args.input)` and only copied `episode_index` into the export
+  metadata, so the flag never reached the adapter. Three adapters
+  (`daimon_dataset`, `grabette`, `sharpadex`) take an `episode_index`
+  parameter; for them the flag was a no-op that reported success. The
+  parameter is now forwarded when the adapter's signature accepts it
+  (`episode_index` by name, or a `**kwargs` catch-all). The check uses
+  `inspect.signature` rather than `try/except TypeError`, because the latter
+  also swallows genuine `TypeError`s raised inside the adapter and then
+  re-runs it with default arguments, turning a real failure into a
+  plausible-looking wrong result.
+- **`sharpadex`: no row filtering in v3.0 merged parquet.** A v3.0 chunk
+  stores several episodes in one `file-XXX.parquet`, distinguished only by
+  the `episode_index` column. The adapter located the video and meta entry by
+  `episode_index` but iterated every row, so all 12,262 frames of the season
+  came out as episode 0 — 11 timestamp regressions under TL-9.7-3. Rows are
+  now filtered against the `episode_index` column.
+- **`sharpadex`: `episode_index` was used as `file_index`.** In v3.0 the
+  episode-to-file mapping lives in `meta/episodes/`, and many episodes share
+  one video file. Episode 1 looked for `file-001.mp4`, found nothing, and
+  degraded to "no video" without raising — episodes 1-11 silently lost every
+  video channel.
+- **`sharpadex`: hard-coded 5x2 tactile video tiling.** The 10-finger layout
+  was assumed as 5 columns x 2 rows at a fixed 240x240 per cell. Tile
+  geometry is now derived from the video frame size and a configurable
+  preference list, so a release with a different grid or a missing
+  `tactile_raw` stream no longer produces shifted crops.
+- **`sharpadex`: elastomer deformation measured but not reported.** Per
+  TL-6.4-2 the deformation of the sensor's own elastomer must be recorded in
+  `sensor_specific` when measured. It was computed for contact detection and
+  then dropped. Now emitted as `elastomer_deformation_area_ratio` and
+  `elastomer_contact_centroid_normalized` (both normalised, not mm — TL-5.2-7
+  keeps pixel-derived quantities out of the core fields).
+
+### Added
+
+- `tests/test_cli_episode_index.py` — five tests pinning the `episode_index`
+  passthrough: forwarded when the signature accepts it, skipped silently when
+  it does not, forwarded through `**kwargs`, and *not* retried on a `TypeError`
+  raised inside the adapter.
+- `tests/test_adapter_sharpadex.py` — the fixture can now build a real v3.0
+  layout (several episodes merged into `file-000.parquet` plus
+  `meta/episodes/`), and two tests cover row filtering and the
+  `file_index`-based video map. All four new tests fail against 0.26.2.
+
 ## [0.26.2] - 2026-12-09
 
 **Eight adapter defects fixed. Six were on the `load()` path: four made the
