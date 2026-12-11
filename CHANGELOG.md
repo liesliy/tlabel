@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Entries before 0.26.0 are written in Chinese; from 0.26.0 onward, entries are in English to match the conventions of the GitHub community.
 
-## [Unreleased]
+## [0.26.3] - 2026-12-11
 
 **`sharpadex`: v3.0 datasets were silently mis-exported, and `export
 --episode-index` was never passed to any adapter.** Both defects were found
@@ -58,7 +58,10 @@ episodes, 12,262 frames); the 0.26.2 suite stayed green through both.
 - `tests/test_adapter_sharpadex.py` — the fixture can now build a real v3.0
   layout (several episodes merged into `file-000.parquet` plus
   `meta/episodes/`), and two tests cover row filtering and the
-  `file_index`-based video map. All four new tests fail against 0.26.2.
+  `file_index`-based video map. Five of the seven new tests fail against
+  0.26.2; the other two pin behaviour that was already correct
+  (`--episode-index` defaults to `None`, and an adapter whose signature
+  matches neither `episode_index` nor `**kwargs` is left untouched).
 
 ## [0.26.2] - 2026-12-09
 
