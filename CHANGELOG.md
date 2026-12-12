@@ -6,6 +6,42 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Entries before 0.26.0 are written in Chinese; from 0.26.0 onward, entries are in English to match the conventions of the GitHub community.
 
+## [0.27.0] - 2026-12-12
+
+**The flat LeRobot export lost the difference between "measured zero" and
+"not measured".** A float32 feature cannot hold `null`, so every absent
+tactile field was written as `0.0`, and nothing downstream could tell a
+genuine zero reading from a field the producer never emitted. V3 JSON keeps
+that distinction in `field_status`; the flat path dropped it silently.
+
+### Added
+
+- **`info["channels"]` declares per-channel provenance.** Fourteen entries of
+  `{name, unit, source}`, ordered as `SCHEMA_V2_FIELD_NAMES`, written by both
+  export paths (`tlabeldata_to_lerobot` create and `tlabel_to_lerobot`
+  write-back). `features["observation.tactile"]["channels_ref"] = "channels"`
+  points at it, and the same feature entry now carries `names`.
+- **`build_channels()` in `converters/_encoding.py`** computes `source` per
+  channel: `measured` (the column is a direct measurement), `derived` (a
+  transform was applied — L2 norm of a vector, enum to index, annotation
+  confidence), `unavailable` (capability declared false, or no valid value in
+  any frame). `unit` follows UCUM via the `UNITS` table in `v3/schema.py`.
+- 16 tests in `tests/unit/test_lerobot_channels.py`.
+
+### Fixed
+
+- **`lerobot.py`: `NameError` in the `TLabelData` branch.** `tlabel_to_lerobot`
+  referenced `SCHEMA_V2_FIELD_NAMES` without importing it. The branch had no
+  test coverage, so the defect shipped latent and surfaced the moment the
+  write-back path was exercised.
+
+### Known limitation
+
+Channel-level declaration cannot answer a per-frame question. "Why is frame
+300 zero?" still needs the six-state `field_status` that only V3 JSON keeps.
+This release says whether a column can be trusted; it does not say why a
+single frame reads what it reads.
+
 ## [0.26.3] - 2026-12-11
 
 **`sharpadex`: v3.0 datasets were silently mis-exported, and `export
