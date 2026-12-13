@@ -39,29 +39,60 @@ except ImportError:
 
 from tlabel.core.types import TLabelData, TLabelFrame
 from tlabel.core.schema import TLabelSchemaV2, SCHEMA_V2_FIELD_NAMES
-from tlabel.converters._encoding import build_channels, encode_schema_v2
+from tlabel.converters._encoding import (
+    V3_EXPORT_FIELDS,
+    build_channels,
+    encode_schema_v2,
+)
 from tlabel.core.capabilities import normalize_capabilities
 
 
 # ================================================================
-# Schema V2 → 14 维 float32 向量编码
+# Schema → float32 向量编码
 # ================================================================
 
-def _encode_schema_v2_to_vector(sv2: TLabelSchemaV2) -> List[float]:
-    """
-    将 TLabelSchemaV2 编码为 14 维 float32 向量，
-    与 SCHEMA_V2_FIELD_NAMES 顺序一致。
+#: ``schema_version`` 参数的可选值 → 该版本导出的字段序。
+#:
+#: ``v3``（默认）是 12 列 V3.0 字段集；``v2`` 保留旧的 14 维布局，
+#: 只给「下游已按 14 列硬编码」的场景兜底用。
+SCHEMA_LAYOUTS: Dict[str, List[str]] = {
+    "v3": list(V3_EXPORT_FIELDS),
+    "v2": list(SCHEMA_V2_FIELD_NAMES),
+}
 
+
+def _resolve_layout(schema_version: str) -> List[str]:
+    """把 ``schema_version`` 解析成字段序列表，未知值直接报错。"""
+    try:
+        return SCHEMA_LAYOUTS[schema_version]
+    except KeyError:
+        raise ValueError(
+            f"Unknown schema_version {schema_version!r}; "
+            f"expected one of {sorted(SCHEMA_LAYOUTS)}"
+        ) from None
+
+
+def _encode_schema_v2_to_vector(
+    sv2: TLabelSchemaV2,
+    field_names: Optional[List[str]] = None,
+) -> List[float]:
+    """
+    将 ``TLabelSchemaV2`` 编码为 float32 向量。
+
+    默认按 ``V3_EXPORT_FIELDS``（12 列）编码，``field_names`` 可覆盖。
     编码规则由 ``tlabel/converters/_encoding.py`` 统一提供，与写回路径
     ``tlabel/converters/lerobot.py`` 共用同一实现（v0.23.3 起）。
 
+    V3 名与内部属性的映射（``normal_force`` ↔ ``force_magnitude``）也在
+    那个模块里，本函数不重复处理。
+
     编码规则：
       - bool: 1.0 / 0.0
-      - 标量 float: 直接取值，None → 0.0（confidence 缺省 1.0）
+      - 标量 float: 直接取值，None → 0.0
       - 向量 (list/tuple): 取 L2 范数，None → 0.0
       - str 枚举: 映射为类别索引，None / 未知 → -1.0
     """
-    return encode_schema_v2(sv2)
+    return encode_schema_v2(sv2, field_names)
 
 
 # ================================================================
@@ -72,12 +103,14 @@ def _build_parquet_data(
     data: TLabelData,
     episode_index: int = 0,
     observation_state: Optional[List[str]] = None,
+    field_names: Optional[List[str]] = None,
 ) -> pa.Table:
     """
     从 TLabelData 构建 PyArrow Table。
 
     Parquet Schema 列:
-      - observation.tactile: float32[14] — Schema V2 14维
+      - observation.tactile: float32[N] — N 由 ``field_names`` 决定
+        （默认 12，V3.0 字段集；传 ``SCHEMA_V2_FIELD_NAMES`` 得到旧的 14 维）
       - timestamp: float32
       - episode_index: int64
       - frame_index: int64
@@ -86,27 +119,31 @@ def _build_parquet_data(
         data: TLabelData 实例
         episode_index: 当前 episode 编号（从 0 开始）
         observation_state: 可选，从 sensor_specific 中提取的关节状态字段名列表
+        field_names: 触觉列的字段序；默认 ``V3_EXPORT_FIELDS``
 
     返回:
         pa.Table
     """
+    names = list(field_names) if field_names is not None else list(V3_EXPORT_FIELDS)
+    tactile_dim = len(names)
+
     frames = data.frames
     n = len(frames)
     if n == 0:
         raise ValueError("TLabelData has no frames — cannot create empty dataset")
 
-    # 1. 构建 tactile 特征矩阵 (n, 14) float32
+    # 1. 构建 tactile 特征矩阵 (n, tactile_dim) float32
     tactile_rows: List[List[float]] = []
     for frame in frames:
         sv2 = frame.schema_v2
         if sv2 is None:
             # 兜底：空 schema
             sv2 = TLabelSchemaV2()
-        tactile_rows.append(_encode_schema_v2_to_vector(sv2))
+        tactile_rows.append(_encode_schema_v2_to_vector(sv2, names))
 
     tactile_array = pa.array(
         tactile_rows,
-        type=pa.list_(pa.float32(), list_size=14),
+        type=pa.list_(pa.float32(), list_size=tactile_dim),
     )
 
     # 2. timestamp
@@ -177,16 +214,24 @@ def _build_parquet_data(
 
 def _generate_info_json(
     data: TLabelData,
-    tactile_dim: int = 14,
+    tactile_dim: int = 12,
     state_dim: int = 0,
     action_dim: int = 0,
     task_description: str = "",
+    field_names: Optional[List[str]] = None,
+    schema_version: str = "v3",
 ) -> Dict[str, Any]:
     """
     生成 LeRobot v2.1 meta/info.json 内容。
 
     包含 features 定义、统计信息和传感器元数据。
+
+    ``field_names`` 必须与 ``_build_parquet_data`` 用的一致 —— 列宽和
+    ``features["observation.tactile"]["names"]`` 对不上，下游读出来的每一列
+    都会错位，而且不会报错。
     """
+    names = list(field_names) if field_names is not None else list(V3_EXPORT_FIELDS)
+    tactile_dim = len(names)
     features: Dict[str, Any] = {}
 
     # observation.tactile
@@ -194,10 +239,14 @@ def _generate_info_json(
         "dtype": "float32",
         "shape": [tactile_dim],
         "type": "vector",
-        "names": list(SCHEMA_V2_FIELD_NAMES),
-        "feature_names": list(SCHEMA_V2_FIELD_NAMES),
+        "names": list(names),
+        "feature_names": list(names),
         "channels_ref": "channels",
-        "description": "TLabel Schema V2 tactile features (14 dimensions)",
+        "tlabel_schema_version": schema_version,
+        "description": (
+            f"TLabel {schema_version.upper()} tactile features "
+            f"({tactile_dim} dimensions)"
+        ),
     }
 
     # observation.state
@@ -248,7 +297,7 @@ def _generate_info_json(
     caps = normalize_capabilities(
         data.capabilities, source="lerobot_export", warn=False
     )
-    channels = build_channels(data.frames, caps)
+    channels = build_channels(data.frames, caps, field_names=names)
 
     # 顶层信息
     info = {
@@ -326,6 +375,7 @@ def create_lerobot_dataset(
     chunk_id: int = 0,
     observation_state_fields: Optional[List[str]] = None,
     adapter_kwargs: Optional[Dict[str, Any]] = None,
+    schema_version: str = "v3",
 ) -> Dict[str, Any]:
     """
     从原始传感器数据创建完整的 LeRobot v2.1 数据集。
@@ -341,6 +391,9 @@ def create_lerobot_dataset(
         chunk_id: chunk 编号（默认 0）
         observation_state_fields: 可选，从 sensor_specific 提取的关节状态字段列表
         adapter_kwargs: 传递给适配器 load() 的额外参数
+        schema_version: 触觉列的字段集。``"v3"``（默认）输出 12 列 V3.0 字段
+            （``normal_force``，不含弃用的 ``confidence`` / ``compliance_level``）；
+            ``"v2"`` 输出旧的 14 维布局，只给下游已按 14 列硬编码的场景兜底。
 
     返回:
         dict: 导出统计信息
@@ -354,6 +407,7 @@ def create_lerobot_dataset(
     input_path = Path(input_path)
     output_path = Path(output_path)
     adapter_kwargs = adapter_kwargs or {}
+    field_names = _resolve_layout(schema_version)
 
     # 1. 使用适配器加载原始数据
     from tlabel.core.registry import _ensure_adapters, get_adapter
@@ -383,6 +437,7 @@ def create_lerobot_dataset(
         data,
         episode_index=episode_index,
         observation_state=observation_state_fields,
+        field_names=field_names,
     )
     pq.write_table(table, parquet_file)
 
@@ -398,10 +453,11 @@ def create_lerobot_dataset(
     # 5. 生成 meta/info.json
     info = _generate_info_json(
         data,
-        tactile_dim=14,
         state_dim=state_dim,
         action_dim=action_dim,
         task_description=task_name or task_description,
+        field_names=field_names,
+        schema_version=schema_version,
     )
     with open(meta_dir / "info.json", "w", encoding="utf-8") as f:
         json.dump(info, f, indent=2, ensure_ascii=False)
@@ -431,7 +487,8 @@ def create_lerobot_dataset(
         "num_frames": data.num_frames,
         "num_episodes": 1,
         "duration_s": round(data.duration_s, 4),
-        "tactile_dim": 14,
+        "tactile_dim": len(field_names),
+        "schema_version": schema_version,
         "state_dim": state_dim,
         "action_dim": action_dim,
         "parquet_file": str(parquet_file),
@@ -463,6 +520,7 @@ def tlabeldata_to_lerobot(
     episode_index: int = 0,
     chunk_id: int = 0,
     observation_state_fields: Optional[List[str]] = None,
+    schema_version: str = "v3",
 ) -> Dict[str, Any]:
     """
     从 TLabelData 对象直接导出为 LeRobot v2.1 数据集。
@@ -479,11 +537,13 @@ def tlabeldata_to_lerobot(
         episode_index: episode 编号
         chunk_id: chunk 编号
         observation_state_fields: 可选，从 sensor_specific 提取的关节状态字段
+        schema_version: 触觉列的字段集，``"v3"``（默认）12 列 / ``"v2"`` 14 列
 
     返回:
         dict: 导出统计信息
     """
     output_path = Path(output_path)
+    field_names = _resolve_layout(schema_version)
 
     # 构建目录
     data_dir = output_path / "data" / f"chunk-{chunk_id:03d}"
@@ -497,6 +557,7 @@ def tlabeldata_to_lerobot(
         data,
         episode_index=episode_index,
         observation_state=observation_state_fields,
+        field_names=field_names,
     )
     pq.write_table(table, parquet_file)
 
@@ -512,10 +573,11 @@ def tlabeldata_to_lerobot(
     # 生成 meta/info.json
     info = _generate_info_json(
         data,
-        tactile_dim=14,
         state_dim=state_dim,
         action_dim=action_dim,
         task_description=task_name or task_description,
+        field_names=field_names,
+        schema_version=schema_version,
     )
     with open(meta_dir / "info.json", "w", encoding="utf-8") as f:
         json.dump(info, f, indent=2, ensure_ascii=False)
@@ -545,7 +607,8 @@ def tlabeldata_to_lerobot(
         "num_frames": data.num_frames,
         "num_episodes": 1,
         "duration_s": round(data.duration_s, 4),
-        "tactile_dim": 14,
+        "tactile_dim": len(field_names),
+        "schema_version": schema_version,
         "state_dim": state_dim,
         "action_dim": action_dim,
         "parquet_file": str(parquet_file),

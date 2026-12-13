@@ -19,6 +19,7 @@ import pytest
 from tlabel.converters._encoding import (
     CHANNEL_UNITS,
     DERIVED_CHANNELS,
+    V3_EXPORT_FIELDS,
     build_channels,
 )
 from tlabel.converters.lerobot import tlabel_to_lerobot
@@ -33,6 +34,7 @@ FULL_CAPS = {
     "contact_centroid": True,
     "contact_region": True,
     "force_magnitude": True,
+    "normal_force": True,
     "force_vector": True,
     "torque_vector": True,
     "slip_event": True,
@@ -167,8 +169,8 @@ class TestExportPath:
         info = json.loads((out / "meta" / "info.json").read_text(encoding="utf-8"))
 
         assert "channels" in info
-        assert len(info["channels"]) == 14
-        assert [c["name"] for c in info["channels"]] == list(SCHEMA_V2_FIELD_NAMES)
+        assert len(info["channels"]) == len(V3_EXPORT_FIELDS) == 12
+        assert [c["name"] for c in info["channels"]] == list(V3_EXPORT_FIELDS)
         assert all(c["source"] in VALID_SOURCES for c in info["channels"])
 
     def test_feature_points_to_channels(self, tmp_path):
@@ -178,7 +180,7 @@ class TestExportPath:
 
         feat = info["features"]["observation.tactile"]
         assert feat["channels_ref"] == "channels"
-        assert feat["names"] == list(SCHEMA_V2_FIELD_NAMES)
+        assert feat["names"] == list(V3_EXPORT_FIELDS)
 
     def test_declared_false_shows_up_as_unavailable(self, tmp_path):
         caps = dict(FULL_CAPS, torque_vector=False, object_deformation=False)
@@ -200,7 +202,7 @@ class TestWritebackPath:
 
         info = json.loads((out / "meta" / "info.json").read_text(encoding="utf-8"))
         assert "channels" in info
-        assert len(info["channels"]) == 14
+        assert len(info["channels"]) == len(V3_EXPORT_FIELDS)
 
     def test_two_paths_agree(self, tmp_path):
         data = _data(_frames(), FULL_CAPS)
@@ -215,3 +217,78 @@ class TestWritebackPath:
         ch_b = json.loads((b / "meta" / "info.json").read_text(encoding="utf-8"))["channels"]
 
         assert ch_a == ch_b
+
+
+# ================================================================
+# V3.0 字段集（12 列）
+# ================================================================
+
+class TestV3Layout:
+    """导出层必须输出 V3.0 字段集，不能沿用 V2 的 14 维名单。
+
+    V2 的 14 维里 ``force_magnitude`` 在 V3 改名为 ``normal_force``，
+    ``confidence`` / ``compliance_level`` 被弃用。继续导出后两个等于给下游
+    两列恒为 ``1.0`` 的假数据 —— ``confidence`` 会被读成「标注完全可信」，
+    ``compliance_level`` 会被读成「L1 合规」。前者是虚高的质量信号，后者是
+    生产者给自己发的合格证，正是 V3 要消灭的那类声明。
+    """
+
+    def test_no_deprecated_columns(self, tmp_path):
+        out = tmp_path / "ds"
+        tlabeldata_to_lerobot(_data(_frames(), FULL_CAPS), out)
+        info = json.loads((out / "meta" / "info.json").read_text(encoding="utf-8"))
+        names = info["features"]["observation.tactile"]["names"]
+        for deprecated in ("confidence", "compliance_level", "force_magnitude"):
+            assert deprecated not in names, deprecated
+
+    def test_normal_force_column_carries_the_value(self, tmp_path):
+        # force_magnitude 存在内部模型上，导出成 normal_force 列 —— 值必须跟
+        # 过来。名字对不上就整列填 0.0 是这条路径最容易犯的错，而且不报错。
+        import pyarrow.parquet as pq
+
+        out = tmp_path / "ds"
+        tlabeldata_to_lerobot(_data(_frames(), FULL_CAPS), out)
+        table = pq.read_table(
+            out / "data" / "chunk-000" / "episode_000000.parquet"
+        )
+        row = list(map(float, table.column("observation.tactile")[0].as_py()))
+        assert dict(zip(V3_EXPORT_FIELDS, row))["normal_force"] == pytest.approx(1.5)
+
+    def test_shape_matches_names(self, tmp_path):
+        out = tmp_path / "ds"
+        stats = tlabeldata_to_lerobot(_data(_frames(), FULL_CAPS), out)
+        info = json.loads((out / "meta" / "info.json").read_text(encoding="utf-8"))
+        feat = info["features"]["observation.tactile"]
+        assert stats["tactile_dim"] == len(feat["names"]) == feat["shape"][0]
+        assert stats["schema_version"] == "v3"
+
+    def test_v2_layout_available_as_fallback(self, tmp_path):
+        out = tmp_path / "ds"
+        stats = tlabeldata_to_lerobot(
+            _data(_frames(), FULL_CAPS), out, schema_version="v2"
+        )
+        info = json.loads((out / "meta" / "info.json").read_text(encoding="utf-8"))
+        feat = info["features"]["observation.tactile"]
+        assert feat["names"] == list(SCHEMA_V2_FIELD_NAMES)
+        assert stats["tactile_dim"] == 14
+
+    def test_unknown_schema_version_raises(self, tmp_path):
+        with pytest.raises(ValueError, match="Unknown schema_version"):
+            tlabeldata_to_lerobot(
+                _data(_frames(), FULL_CAPS), tmp_path / "ds", schema_version="v9"
+            )
+
+    def test_writeback_follows_target_layout(self, tmp_path):
+        # 写回必须按目标数据集 info.json 的列序编码。目标若还是 14 列 V2 布局，
+        # 按 V3 的 12 列写进去会整体错位，而 parquet 不会报错。
+        data = _data(_frames(), FULL_CAPS)
+
+        out = tmp_path / "ds"
+        tlabeldata_to_lerobot(data, out, schema_version="v2")
+        tlabel_to_lerobot(data, out, overwrite=True)
+
+        info = json.loads((out / "meta" / "info.json").read_text(encoding="utf-8"))
+        feat = info["features"]["observation.tactile"]
+        assert feat["names"] == list(SCHEMA_V2_FIELD_NAMES)
+        assert feat["shape"] == [14]
+        assert feat["tlabel_schema_version"] == "v2"

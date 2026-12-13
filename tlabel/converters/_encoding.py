@@ -53,6 +53,50 @@ from typing import Any, Dict, FrozenSet, Iterable, List, Mapping, Optional
 from tlabel.core.schema import SCHEMA_V2_FIELD_NAMES
 
 # ================================================================
+# V3.0 导出字段集
+# ================================================================
+
+#: V3.0 非弃用字段，顺序即规范第 5 章顺序（TL-4.4-1、TL-6.1~6.4）。
+#:
+#: 8 个核心字段 + 2 个上下文扩展 + 2 个语义扩展 = 12 列。相比 V2 的 14 维：
+#:
+#:   - ``force_magnitude`` → ``normal_force``：TL-4.4-1 改名。V2 的注释写
+#:     「法向力(N)」，但力学惯例里 magnitude 是 ``‖F‖``（三轴合力模长），
+#:     名实不符。这是一次语义澄清，不是单纯改名。
+#:   - ``confidence`` / ``compliance_level`` 不再输出：TL-6.5 弃用。
+#:
+#: 为什么必须去掉后两个：扁平 float32 列放不了 ``null``，弃用字段只能写成
+#: 常量。``confidence`` 恒为 ``1.0`` 会被下游读成「标注完全可信」，
+#: ``compliance_level`` 恒为 ``1.0`` 会被读成「L1 合规」。前者是虚高的质量
+#: 信号，后者是生产者给自己发的合格证 —— 正是 V3 要消灭的那类声明。
+V3_EXPORT_FIELDS: List[str] = [
+    # 核心（TL-4.4-1）
+    "contact",
+    "contact_centroid",
+    "normal_force",
+    "force_vector",
+    "torque_vector",
+    "slip_event",
+    "slip_velocity",
+    "temperature",
+    # 上下文扩展（TL-6.1、TL-6.2）
+    "manipulation_phase",
+    "contact_region",
+    # 语义扩展（TL-6.3、TL-6.4）
+    "texture_class",
+    "object_deformation",
+]
+
+#: V3 字段名 → 内部 ``TLabelSchemaV2`` 上的属性名。
+#:
+#: 内部数据模型仍是 V2 的 14 维 dataclass，``normal_force`` 的值存在
+#: ``force_magnitude`` 上（见 ``v3/serialize.py`` 的 ``V2_TO_V3_FIELD``）。
+#: 少了这层映射，按 V3 名去 ``getattr`` 会拿到 ``None``，整列静默填
+#: ``0.0`` —— 比列名写错更坏，因为列名错了至少看得出来。
+V3_FIELD_ALIAS: Dict[str, str] = {"normal_force": "force_magnitude"}
+
+
+# ================================================================
 # 枚举 → 类别索引映射
 # ================================================================
 
@@ -177,10 +221,22 @@ def encode_field(name: str, value: Any) -> float:
 # ================================================================
 
 def _read_field(sv2: Any, name: str) -> Any:
-    """从 dataclass 或 dict 读取字段。"""
+    """从 dataclass 或 dict 读取字段。
+
+    ``name`` 可以是 V3 名（``normal_force``）。内部 dataclass 上该值存在
+    V2 名（``force_magnitude``）下；dict 输入则两种口径都可能出现，按传入
+    名优先、别名兜底读，避免整列静默读成 ``None``。
+    """
+    alias = V3_FIELD_ALIAS.get(name, name)
     if isinstance(sv2, Mapping):
-        return sv2.get(name)
-    return getattr(sv2, name, None)
+        for key in (name, alias):
+            if key in sv2:
+                return sv2[key]
+        return None
+    val = getattr(sv2, alias, None)
+    if val is None and alias != name:
+        val = getattr(sv2, name, None)
+    return val
 
 
 def encode_schema_v2(sv2: Any, field_names: List[str] = None) -> List[float]:
@@ -197,6 +253,17 @@ def encode_schema_v2(sv2: Any, field_names: List[str] = None) -> List[float]:
     return [encode_field(name, _read_field(sv2, name)) for name in names]
 
 
+def encode_v3_frame(sv2: Any, field_names: Optional[List[str]] = None) -> List[float]:
+    """按 V3.0 字段集把一帧编码为 float 列表。
+
+    默认 12 列（``V3_EXPORT_FIELDS``）。``field_names`` 用于写回路径：
+    目标数据集已经声明了自己的列序时按它的来，不能按内部默认猜。
+    """
+    return encode_schema_v2(
+        sv2, field_names if field_names is not None else V3_EXPORT_FIELDS
+    )
+
+
 # ================================================================
 # 通道声明（LeRobot info.channels 三态）
 # ================================================================
@@ -206,6 +273,7 @@ def encode_schema_v2(sv2: Any, field_names: List[str] = None) -> List[float]:
 CHANNEL_UNITS: Dict[str, str] = {
     "contact_centroid": "mm",
     "force_magnitude": "N",
+    "normal_force": "N",
     "force_vector": "N",
     "torque_vector": "N.m",
     "slip_velocity": "mm/s",

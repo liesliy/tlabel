@@ -751,7 +751,7 @@ class _LeRobotCreateExporter(ExporterBase):
             stats={
                 "num_frames": result.get("num_frames", data.num_frames),
                 "duration_s": result.get("duration_s", 0.0),
-                "tactile_dim": result.get("tactile_dim", 14),
+                "tactile_dim": result.get("tactile_dim", 12),
                 "num_episodes": result.get("num_episodes", 1),
                 "adapter": adapter_name,
             },

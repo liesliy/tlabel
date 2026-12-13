@@ -1454,7 +1454,7 @@ def generate_panel_html(
       num_frames: nFrames,
       duration_s: duration.toFixed(2),
       num_episodes: 1,
-      tactile_dim: 14,
+      tactile_dim: 12,
       output_structure: [
         'data/chunk-000/episode_000000.parquet',
         'meta/info.json',

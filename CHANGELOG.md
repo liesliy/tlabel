@@ -6,6 +6,54 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 Entries before 0.26.0 are written in Chinese; from 0.26.0 onward, entries are in English to match the conventions of the GitHub community.
 
+## [0.28.0] - 2026-12-13
+
+**The flat LeRobot export was still speaking V2.** `info.features` declared
+`SCHEMA_V2_FIELD_NAMES`, so every exported dataset carried three columns V3
+had already retired — and was missing the one field V3 renamed to be correct.
+
+### Changed (breaking)
+
+- **LeRobot export now writes the V3.0 field set: 12 columns, not 14.**
+  `force_magnitude` becomes `normal_force` (TL-4.4-1); `confidence` and
+  `compliance_level` are dropped (TL-6.5). `tlabeldata_to_lerobot` and
+  `create_lerobot_dataset` take `schema_version="v3"` by default; pass
+  `"v2"` to keep the old 14-column layout.
+- `info.features["observation.tactile"]` gains `tlabel_schema_version`
+  (`"v3"` / `"v2"`), and `info["channels"]` is now ordered by the same set.
+
+### Why the two deprecated columns had to go
+
+A float32 column cannot hold `null`, so a retired field can only be written
+as a constant. `confidence` was always `1.0`, which a downstream reader
+takes to mean "fully trusted annotation"; `compliance_level` was always
+`1.0`, which reads as "L1 conformant". The first is an inflated quality
+signal, the second is a conformance certificate the producer issues to
+itself — the exact pattern V3 exists to eliminate.
+
+### Fixed
+
+- **`normal_force` would have read as `0.0` everywhere.** The value lives on
+  `TLabelSchemaV2.force_magnitude` (see `V2_TO_V3_FIELD`), so a naive rename
+  of the column list would `getattr` a missing attribute and fill the whole
+  column with zeros — silently, and without a single error. `_read_field()`
+  now resolves the V3 name to the V2 attribute, and falls back to the literal
+  name for dict input.
+- **Write-back guessed the column order instead of reading it.**
+  `tlabel_to_lerobot` hardcoded `SCHEMA_V2_FIELD_NAMES` when given a
+  `TLabelData`. Writing 12 V3 columns into a dataset that declared 14 V2
+  columns shifts every value by a slot, and parquet reports nothing. It now
+  reads `meta/info.json` first, then the source annotation, then falls back
+  to V3.0.
+
+### Added
+
+- `V3_EXPORT_FIELDS`, `V3_FIELD_ALIAS`, `encode_v3_frame()` in
+  `converters/_encoding.py`.
+- 6 tests in `tests/unit/test_lerobot_channels.py::TestV3Layout` locking the
+  column set, the `normal_force` value path, shape/names agreement, the
+  `"v2"` fallback, and write-back layout resolution.
+
 ## [0.27.0] - 2026-12-12
 
 **The flat LeRobot export lost the difference between "measured zero" and

@@ -1,11 +1,49 @@
 # Migration Guide
 
-本文件按版本倒序记录 breaking change。**当前最新：v0.23 → v0.24**。
+本文件按版本倒序记录 breaking change。**当前最新：v0.27 → v0.28**。
 
 | 版本跃迁 | 主题 |
 |---|---|
+| [v0.27 → v0.28](#v027--v028) | LeRobot 导出列宽 14 → 12，`force_magnitude` 改名 `normal_force`，弃用字段不再输出 |
 | [v0.23 → v0.24](#v023--v024) | `capabilities` 键空间收敛到 13 键、适配器 `load()` 走 `extract_schema`、CLI 导出接口调整 |
 | [v0.16 → v0.17](#v016--v017) | 移除 22 维 `tlabel_v2`，统一 Schema V2（14 维） |
+
+---
+
+## v0.27 → v0.28
+
+### 一句话总结
+
+LeRobot 导出的触觉列从 **14 列（V2 字段集）** 变成 **12 列（V3.0 字段集）**：`normal_force` 取代 `force_magnitude`，`confidence` 和 `compliance_level` 不再输出。
+
+### 1. 列宽和列名都变了
+
+| 位置 | 0.27 | 0.28 |
+|---|---|---|
+| `observation.tactile` 宽度 | 14 | 12 |
+| `features["observation.tactile"]["names"]` | `SCHEMA_V2_FIELD_NAMES` | `V3_EXPORT_FIELDS` |
+| `force_magnitude` 列 | 有 | 改名为 `normal_force` |
+| `confidence` 列 | 有（恒 `1.0`） | 无 |
+| `compliance_level` 列 | 有（恒 `1.0`） | 无 |
+
+下游按固定下标读列的代码必须改成按 `names` 查；按名字读的代码只需把 `force_magnitude` 换成 `normal_force`。
+
+### 2. 为什么必须去掉那两列
+
+float32 列放不了 `null`，弃用字段只能写成常量。`confidence` 恒 `1.0` 会被读成「标注完全可信」，`compliance_level` 恒 `1.0` 会被读成「L1 合规」。V3 弃用这两个字段的理由（TL-6.5）正是它们无法诚实表达——导出层继续输出，等于把弃用决定悄悄撤回了。
+
+### 3. 需要旧布局时
+
+```python
+tlabeldata_to_lerobot(data, out, schema_version="v2")            # 14 列
+create_lerobot_dataset(src, out, adapter_name="...", schema_version="v2")
+```
+
+默认 `"v3"`。传未知值直接 `ValueError`，不静默回退。
+
+### 4. 写回路径也改了
+
+`tlabel_to_lerobot` 现在按目标数据集 `meta/info.json` 里声明的 `names` 编码，不再按内部默认猜列宽。目标仍是 14 列 V2 布局时，写回保持 14 列——写 12 列进去会让每一列整体偏一格，而 parquet 不会报错。
 
 ---
 

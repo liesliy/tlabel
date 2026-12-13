@@ -28,8 +28,33 @@ except ImportError:
 
 from tlabel.core.types import TLabelData, TLabelFrame
 from tlabel.core.schema import SCHEMA_V2_FIELD_NAMES, TLabelSchemaV2
-from tlabel.converters._encoding import build_channels, encode_schema_v2
+from tlabel.converters._encoding import (
+    V3_EXPORT_FIELDS,
+    build_channels,
+    encode_schema_v2,
+)
 from tlabel.core.capabilities import filter_capabilities
+
+
+def _read_target_field_names(
+    lerobot_path: Path,
+    tactile_field: str,
+) -> Optional[List[str]]:
+    """读目标数据集 ``meta/info.json`` 里声明的触觉列序。
+
+    返回 ``None`` 表示目标没声明（旧数据集或手写的最小 fixture），
+    由调用方决定兜底顺序。
+    """
+    info_path = Path(lerobot_path) / "meta" / "info.json"
+    if not info_path.exists():
+        return None
+    try:
+        meta = json.loads(info_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    feat = (meta.get("features") or {}).get(tactile_field) or {}
+    names = feat.get("names") or feat.get("feature_names")
+    return list(names) if names else None
 
 
 def lerobot_to_tlabel(
@@ -162,14 +187,14 @@ def tlabel_to_lerobot(
     """
     lerobot_path = Path(lerobot_path)
 
-    # 1. 取每帧的 schema_v2 和字段顺序
+    # 1. 取每帧的 schema_v2
     if isinstance(tlabel_path, TLabelData):
         frames = list(tlabel_path.frames)
         if not frames:
             raise ValueError("TLabelData has no frames")
         sv2_per_frame = [f.schema_v2 for f in frames]
-        feature_names = list(SCHEMA_V2_FIELD_NAMES)
         caps_raw = tlabel_path.capabilities
+        source_field_names: Optional[List[str]] = None
     else:
         tlabel_path = Path(tlabel_path)
         with open(tlabel_path, "r", encoding="utf-8") as f:
@@ -179,12 +204,19 @@ def tlabel_to_lerobot(
         if not frames:
             raise ValueError("TLabel JSON has no frames")
         sv2_per_frame = [fr.get("schema_v2", {}) or {} for fr in frames]
-        feature_names = tlabel_data.get("feature_names_v2", [])
-        if not feature_names:
-            # 从第一帧的 schema_v2 推断
-            sv2 = sv2_per_frame[0]
-            feature_names = list(sv2.keys()) if sv2 else []
+        source_field_names = list(tlabel_data.get("feature_names_v2") or []) or None
         caps_raw = tlabel_data.get("capabilities", {}) or {}
+
+    # 2. 字段顺序：目标是已有 LeRobot 数据集，必须按它自己声明的列序编码。
+    #
+    # 按内部默认猜列宽是错位的源头：目标若是 12 列 V3 而这里按 14 列 V2 写，
+    # 每一列都会偏一格，而 parquet 不会报错 —— 下游拿到的是语义错位的数值，
+    # 看起来却完全正常。优先序：目标 info.json → 来源声明 → V3.0 字段集。
+    feature_names = _read_target_field_names(lerobot_path, tactile_field)
+    if not feature_names:
+        feature_names = source_field_names
+    if not feature_names:
+        feature_names = list(V3_EXPORT_FIELDS)
 
     # 2. 读取现有 Parquet
     # 同 lerobot_to_tlabel：v2.1 是嵌套 chunk 目录，旧格式是平铺，用 rglob 兼容两者。
@@ -246,6 +278,14 @@ def tlabel_to_lerobot(
         meta = {"features": {}}
 
     # 7a. 触觉特征 shape
+    #
+    # 布局判定按字段语义，不按宽度：V3 的标志是「有 normal_force 且没有弃用
+    # 字段」，14 这个数字本身不说明任何事（自定义列序也可以是 14 列）。
+    _names_set = set(feature_names)
+    _is_v3 = "normal_force" in _names_set and not (
+        {"confidence", "compliance_level"} & _names_set
+    )
+    _layout = "v3" if _is_v3 else "v2"
     meta["features"][tactile_field] = {
         "dtype": "float32",
         "shape": [len(feature_names)],
@@ -253,7 +293,11 @@ def tlabel_to_lerobot(
         "names": feature_names,
         "feature_names": feature_names,
         "channels_ref": "channels",
-        "description": "TLabel annotated tactile features (14 dimensions, Schema V2)",
+        "tlabel_schema_version": _layout,
+        "description": (
+            f"TLabel {_layout.upper()} annotated tactile features "
+            f"({len(feature_names)} dimensions)"
+        ),
     }
 
     # 7a-2. 通道三态声明（LeRobot #4469 方案）。与 export 路径同一实现，
