@@ -9,7 +9,7 @@ authors:
 version: "0.27.0"
 date-released: "2026-12-12"
 url: "https://github.com/liesliy/tlabel"
-doi: "10.5281/zenodo.22227847"
+doi: "10.5281/zenodo.22227846"
 abstract: >
   TLabel is an open-source toolkit and format standard for tactile sensor data annotation.
   Version 3 defines eight core semantic fields (contact, contact_centroid, normal_force,

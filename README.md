@@ -1,12 +1,12 @@
 # TLabel
 
-**A Unified Annotation Framework for Cross-Sensor Tactile Manipulation Data**
+**A Sensor-Agnostic Tactile Data Annotation Toolkit and Format Standard**
 
 [![PyPI](https://img.shields.io/pypi/v/tlabel)](https://pypi.org/project/tlabel/)
 [![Tests](https://github.com/liesliy/tlabel/actions/workflows/tests.yml/badge.svg)](https://github.com/liesliy/tlabel/actions)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Downloads](https://img.shields.io/pepy/dt/tlabel)](https://pepy.tech/projects/tlabel)
-[![DOI](https://zenodo.org/badge/doi/10.5281/zenodo.22227847.svg)](https://doi.org/10.5281/zenodo.22227847)
+[![DOI](https://zenodo.org/badge/doi/10.5281/zenodo.22227846.svg)](https://doi.org/10.5281/zenodo.22227846)
 [![中文文档](https://img.shields.io/badge/README-中文-red)](README_CN.md)
 
 TLabel is a cross-sensor tactile annotation schema built on explicit capability declarations and conformance levels. It lets heterogeneous tactile sensors — regardless of operating principle — produce compatible annotations in one shared structure while preserving their unique strengths.

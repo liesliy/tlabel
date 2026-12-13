@@ -10,7 +10,7 @@
 [![Python](https://img.shields.io/pypi/pyversions/tlabel)](https://pypi.org/project/tlabel/)
 [![License](https://img.shields.io/pypi/l/tlabel)](LICENSE)
 [![Downloads](https://img.shields.io/pepy/dt/tlabel?color=blue)](https://pepy.tech/projects/tlabel)
-[![DOI](https://zenodo.org/badge/doi/10.5281/zenodo.22227847.svg)](https://doi.org/10.5281/zenodo.22227847)
+[![DOI](https://zenodo.org/badge/doi/10.5281/zenodo.22227846.svg)](https://doi.org/10.5281/zenodo.22227846)
 [![English](https://img.shields.io/badge/README-English-blue)](README.md)
 
 </div>
