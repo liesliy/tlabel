@@ -95,7 +95,7 @@ TLabel V3.0 defines **8 core fields** and 4 optional extension fields. Three lev
 
 **Deprecated in V3 (3):** `force_magnitude` · `confidence` · `compliance_level` — still parseable so older data loads, but no longer part of the core contract. `force_magnitude` was the *resultant* magnitude, not the normal force |F·n|; `confidence` and `compliance_level` have no V3 equivalent.
 
-Full field spec → [docs/tlabel-format.md](docs/tlabel-format.md)
+Field definitions and design rationale → [Whitepaper §4](docs/whitepaper.md)
 
 ## Supported Sensors
 
@@ -201,9 +201,9 @@ pip install tlabel[lerobot]  # or: pip install pyarrow
 
 | Document | Description |
 |----------|-------------|
-| [TLabel Format Spec](docs/tlabel-format.md) | Complete annotation schema specification |
-| [Annotation Spec](docs/annotation-spec.md) | Annotation methodology and guidelines |
-| [Design Document](docs/DESIGN.md) | Core design decisions and architecture |
+| [Whitepaper](docs/whitepaper.md) | Why V3 looks the way it does — design rationale and the three failures behind it |
+| [中文白皮书](docs/whitepaper_zh.md) | 中文版白皮书 |
+| [Design Document](docs/DESIGN.md) | Architecture and layering (V2.1-era; schema superseded by V3.0) |
 | [中文文档](README_CN.md) | Chinese README |
 
 ## Contributing

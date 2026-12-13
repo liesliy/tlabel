@@ -38,6 +38,7 @@ PUBLIC_DOCS = {
     "docs/robomind_tashan_data_annotation.md",
     "docs/tlabel-format.md",
     "docs/whitepaper.md",
+    "docs/whitepaper_zh.md",
     "docs/spec/README.md",
     "docs/spec/tlabel-spec-v1.md",
     "docs/tutorial-daimon.md",

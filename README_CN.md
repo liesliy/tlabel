@@ -98,7 +98,7 @@ TLabel V3.0 定义 **8 个核心字段** 和 4 个可选扩展字段。三级符
 
 **V3 已废弃（3）**：`force_magnitude` · `confidence` · `compliance_level` —— 仍可解析以兼容老数据，但不再属于核心契约。`force_magnitude` 是合力模长、不是法向力 |F·n|；`confidence` 和 `compliance_level` 在 V3 无对应字段。
 
-📖 完整维度规范 → [docs/tlabel-format.md](docs/tlabel-format.md)
+📖 字段定义与设计理由 → [白皮书第四章](docs/whitepaper_zh.md)
 
 ---
 
@@ -213,9 +213,9 @@ pip install tlabel[lerobot]  # 或：pip install pyarrow
 
 | 文档 | 说明 |
 |------|------|
-| [TLabel 格式规范](docs/tlabel-format.md) | 完整标注 Schema 规范 |
-| [标注方法论](docs/annotation-spec.md) | 标注方法与指南 |
-| [设计文档](docs/DESIGN.md) | 核心设计决策与架构 |
+| [白皮书](docs/whitepaper_zh.md) | V3 为什么长这样——设计原则与三次失败 |
+| [Whitepaper (EN)](docs/whitepaper.md) | 英文版白皮书 |
+| [设计文档](docs/DESIGN.md) | 架构分层（V2.1 时代；Schema 已被 V3.0 取代） |
 
 ---
 

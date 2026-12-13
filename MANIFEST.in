@@ -17,6 +17,7 @@ include docs/annotation-spec.md
 include docs/robomind_tashan_data_annotation.md
 include docs/tlabel-format.md
 include docs/whitepaper.md
+include docs/whitepaper_zh.md
 include docs/spec/README.md
 include docs/spec/tlabel-spec-v1.md
 include docs/tutorial-daimon.md
