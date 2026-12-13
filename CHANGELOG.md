@@ -12,13 +12,23 @@ Entries before 0.26.0 are written in Chinese; from 0.26.0 onward, entries are in
 `SCHEMA_V2_FIELD_NAMES`, so every exported dataset carried three columns V3
 had already retired — and was missing the one field V3 renamed to be correct.
 
-### Changed (breaking)
+### Breaking Changes
 
-- **LeRobot export now writes the V3.0 field set: 12 columns, not 14.**
-  `force_magnitude` becomes `normal_force` (TL-4.4-1); `confidence` and
-  `compliance_level` are dropped (TL-6.5). `tlabeldata_to_lerobot` and
-  `create_lerobot_dataset` take `schema_version="v3"` by default; pass
-  `"v2"` to keep the old 14-column layout.
+**Affected:** anything that reads `observation.tactile` from a dataset
+produced by `tlabeldata_to_lerobot` or `create_lerobot_dataset`.
+
+- **Column count drops from 14 to 12.** `force_magnitude` is renamed
+  `normal_force` (TL-4.4-1); `confidence` and `compliance_level` are no
+  longer written (TL-6.5).
+- **Migrate by name, not by index.** Code that reads the feature by index
+  must switch to `features["observation.tactile"]["names"]`. Code that reads
+  by name only needs to rename `force_magnitude` → `normal_force`.
+- **Need the old layout?** Pass `schema_version="v2"` to either export
+  function. The default is `"v3"`; an unknown value raises `ValueError`
+  instead of falling back silently.
+
+### Changed
+
 - `info.features["observation.tactile"]` gains `tlabel_schema_version`
   (`"v3"` / `"v2"`), and `info["channels"]` is now ordered by the same set.
 
