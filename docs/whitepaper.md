@@ -1,5 +1,13 @@
 # TLabel: A Sensor-Agnostic Annotation Schema for Tactile Intelligence
 
+> ⚠️ **Superseded.** This document describes the v0.8.0 design: a 22-dimensional
+> feature space with `raw_unit` / `physical_semantics` metadata. TLabel V3.0
+> replaced that schema with eight core fields plus four optional extensions and
+> three conformance levels, and several dimensions named below
+> (`normal_field_magnitude`, `shear_field_magnitude`, `friction_cone_ratio`,
+> `optical_flow_*`) no longer exist in the standard. Kept for historical
+> reference only — `docs/tlabel-format.md` carries the current contract.
+
 **Version:** 0.8.0 | **Date:** 2026-06-28  
 **Authors:** Xi Luo (Niuzu Tech)  
 **Contact:** luoxi@touchlabelai.cn
