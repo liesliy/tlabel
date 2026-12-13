@@ -194,16 +194,6 @@ tlabel_to_lerobot("tlabel_annotations.json", "my_robot_episode/")
 pip install tlabel[lerobot]  # 或：pip install pyarrow
 ```
 
-## 论文
-
-**TLabel: A Unified Annotation Framework for Cross-Sensor Tactile Manipulation Data**
-
-*Xi Luo, Sheng Wu*（牛宿科技）
-
-已投稿至 *SoftwareX*, 2026. 稿件编号: SOFTX-S-26-01665
-
-[[PDF]](paper/tlabel-softwarex.pdf) · LaTeX 源码：[`paper/`](paper/)
-
 ---
 
 ## 引用
