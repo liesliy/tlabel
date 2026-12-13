@@ -22,10 +22,10 @@
 每个触觉传感器都有自己的数据格式，不同传感器之间无法直接对比或融合。TLabel 定义了一套**统一的标注 Schema**（8 个核心字段 + 4 个扩展字段，3 级符合性），让异构传感器自动输出兼容的语义标注——类比**触觉数据的 Unicode**。
 
 ```
- GelSight .pkl ──┐                        ┌── JSON / CSV
+ GelSight .pkl ──┐                        ┌── JSON（V3 原生）
  PaXini .h5 ─────┤   TLabel 适配器         ├── FTP-1 Zarr
- Daimon .parquet─┤   ─────────────────►   ├── LeRobot / RLDS
- VTouch .h5 ─────┤                        └── ROS2
+ Daimon .parquet─┤   ─────────────────►   └── LeRobot v2.1/v3.0
+ VTouch .h5 ─────┤
  任意格式 ────────┘
 ```
 
@@ -104,9 +104,9 @@ TLabel V3.0 定义 **8 个核心字段** 和 4 个可选扩展字段。三级符
 
 ## 支持的传感器
 
-**数据集适配器**（离线加载）：GelSight/DIGIT · Daimon DM-TacClaw · PaXini PXCap · UniVTAC（兼容旧版 `*_gsmini` 与新版 `*_tactile` 两种 HDF5 触觉键）· TacQuad/AnyTouch · VTouch · ToucHD-Force/AnyTouch 2 · YCB-Slide · SynTouch BioTac · 他山科技 Tashan TS-F-A · XELA uSkin/UniTac-NV
+**数据集适配器**（离线加载，13 个）：GelSight/DIGIT · Daimon DM-TacClaw · PaXini PXCap · UniVTAC（兼容旧版 `*_gsmini` 与新版 `*_tactile` 两种 HDF5 触觉键）· TacQuad/AnyTouch · VTouch · ToucHD-Force/AnyTouch 2 · YCB-Slide · SynTouch BioTac · 他山科技 Tashan TS-F-A · XELA uSkin/UniTac-NV · Grabette · SharpaDex
 
-**实时适配器**（硬件直连）：PaXini GEN3 · Daimon DM-Tac
+**实时适配器**（硬件直连，2 个）：PaXini GEN3 · Daimon DM-Tac
 
 运行 `tlabel info <适配器名>` 查看它声明了哪些核心字段；运行 `tlabel validate <文件>` 查看一份数据实际达到哪一级。
 
@@ -123,11 +123,11 @@ TLabel V3.0 定义 **8 个核心字段** 和 4 个可选扩展字段。三级符
 ├─────────────────────────────────────────────────┤
 │  Layer 2: Adapters                              │
 │  DataAdapterBase │ SensorAdapterBase             │
-│  （7 个内置 + 社区可扩展）                       │
+│  （15 个内置：13 数据集 + 2 实时）                │
 ├─────────────────────────────────────────────────┤
 │  Layer 3: Downstream                            │
 │  特征派生 · 数据增强 · 导出                       │
-│  PredictEngine · FTP-1 · LeRobot · RLDS · ROS2 │
+│  PredictEngine · FTP-1 · LeRobot · JSON (V3)   │
 └─────────────────────────────────────────────────┘
 ```
 

@@ -99,9 +99,9 @@ Full field spec → [docs/tlabel-format.md](docs/tlabel-format.md)
 
 ## Supported Sensors
 
-**Dataset Adapters** (offline): GelSight/DIGIT · Daimon DM-TacClaw · PaXini PXCap · UniVTAC (legacy `*_gsmini` and new `*_tactile` HDF5 layouts) · TacQuad/AnyTouch · VTouch · ToucHD-Force/AnyTouch 2 · YCB-Slide · SynTouch BioTac · Tashan TS-F-A · XELA uSkin/UniTac-NV
+**Dataset Adapters** (offline, 13): GelSight/DIGIT · Daimon DM-TacClaw · PaXini PXCap · UniVTAC (legacy `*_gsmini` and new `*_tactile` HDF5 layouts) · TacQuad/AnyTouch · VTouch · ToucHD-Force/AnyTouch 2 · YCB-Slide · SynTouch BioTac · Tashan TS-F-A · XELA uSkin/UniTac-NV · Grabette · SharpaDex
 
-**Real-time Adapters** (hardware): PaXini GEN3 · Daimon DM-Tac
+**Real-time Adapters** (hardware, 2): PaXini GEN3 · Daimon DM-Tac
 
 Run `tlabel info <adapter>` to see which core fields a given adapter declares, and `tlabel validate <file>` to see what level a dataset actually reaches.
 
@@ -116,11 +116,11 @@ Adding a new sensor takes ~30 min — fork [contrib/adapter-template/](contrib/a
 ├─────────────────────────────────────────────────┤
 │  Layer 2: Adapters                              │
 │  DataAdapterBase │ SensorAdapterBase             │
-│  (7 built-in + community-extensible)            │
+│  (15 built-in: 13 dataset + 2 real-time)        │
 ├─────────────────────────────────────────────────┤
 │  Layer 3: Downstream                            │
 │  Feature derivation · Augmentation · Export      │
-│  PredictEngine · FTP-1 · LeRobot · RLDS · ROS2 │
+│  PredictEngine · FTP-1 · LeRobot · JSON (V3)   │
 └─────────────────────────────────────────────────┘
 ```
 

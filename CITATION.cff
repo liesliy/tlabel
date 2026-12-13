@@ -6,8 +6,8 @@ authors:
     affiliation: "NiuZhu Technology"
   - name: "Luo, Xi"
     affiliation: "NiuZhu Technology"
-version: "0.21.1"
-date-released: "2026-09-01"
+version: "0.27.0"
+date-released: "2026-12-12"
 url: "https://github.com/liesliy/tlabel"
 doi: "10.5281/zenodo.22227847"
 preferred-citation:
@@ -20,12 +20,17 @@ preferred-citation:
   journal: "Under review"
 abstract: >
   TLabel is an open-source toolkit and format standard for tactile sensor data annotation.
-  It provides a 14-dimension semantic schema with Compliance Levels (L1-L4), sensor-agnostic
-  data loading, interactive annotation, AI pre-annotation, and multi-format export
-  (JSON, CSV, FTP-1 Zarr, LeRobot, RLDS, ROS2) across 13 tactile sensor adapters.
+  Version 3 defines eight core semantic fields (contact, contact_centroid, normal_force,
+  force_vector, torque_vector, slip_event, slip_velocity, temperature) plus four optional
+  extensions, with three conformance levels (structural, core, extended) computed by the
+  validator rather than declared by the producer. Missing values are three-state: 0.0 for a
+  measured zero, null for not measured, and false for confirmed absent, so zero-filling
+  cannot pass for data. Fifteen adapters cover 13 offline dataset formats and 2 real-time
+  sensors; export targets are JSON (native V3), LeRobot v2.1/v3.0 and FTP-1/MTTS.
 keywords:
   - tactile sensing
   - data annotation
   - robot manipulation
   - embodied AI
   - data format standard
+  - conformance levels
