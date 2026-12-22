@@ -41,6 +41,7 @@ PUBLIC_DOCS = {
     "docs/whitepaper_zh.md",
     "docs/spec/README.md",
     "docs/spec/tlabel-spec-v1.md",
+    "docs/spec/tlabel-spec-v3.md",
     "docs/tutorial-daimon.md",
     "docs/tutorial-gelsight.md",
     "docs/tutorial-grabette.md",

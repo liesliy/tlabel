@@ -20,6 +20,7 @@ include docs/whitepaper.md
 include docs/whitepaper_zh.md
 include docs/spec/README.md
 include docs/spec/tlabel-spec-v1.md
+include docs/spec/tlabel-spec-v3.md
 include docs/tutorial-daimon.md
 include docs/tutorial-gelsight.md
 include docs/tutorial-grabette.md
