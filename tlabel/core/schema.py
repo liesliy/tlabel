@@ -1,7 +1,13 @@
 """
-TLabel Schema V2.1 — 14维结构化语义空间
+TLabelSchemaV2 — 14 维内部标注结构
 
 基于设计文档 v2.1 §3.1 定义，支持 Compliance Level (L1-L4) 分层。
+
+**这是内部模型，不是对外契约。** 适配器把原始数据映射到这套 14 维结构，
+保留细粒度语义（含 V3 已弃用的 force_magnitude、confidence 等）。
+
+对外的序列化契约是 TLabel V3.0：8 个核心字段 + 4 个可选扩展，定义在
+``tlabel/v3/schema.py``，由 ``tlabel/v3/migrate.py`` 在 export 时转换。
 """
 
 import math
@@ -48,7 +54,7 @@ def _tristate(value: Any) -> Optional[bool]:
 
 
 
-# 14维字段名列表（有序）
+# 14 维字段名列表（有序）
 SCHEMA_V2_FIELD_NAMES = [
     "contact",
     "contact_centroid",
@@ -70,7 +76,7 @@ SCHEMA_V2_FIELD_NAMES = [
 @dataclass
 class TLabelSchemaV2:
     """
-    TLabel Schema V2.1 — 14维结构化触觉语义标注
+    TLabelSchemaV2 — 14 维内部标注结构
     
     Compliance Level 分层（§3.3）：
       L1 Basic:        contact, contact_centroid, slip_event, confidence
@@ -219,7 +225,7 @@ class TLabelSchemaV2:
     @classmethod
     def from_tlabel_v1(cls, v1_dict: Dict[str, float]) -> "TLabelSchemaV2":
         """
-        从旧版22维 tlabel_v2 flat dict 转换为新14维 Schema V2。
+        从旧版22维 tlabel_v2 flat dict 转换为新14 维 V2.1 内部结构。
         
         映射规则：
           contact → contact (bool: >0.5 为 True)

@@ -213,6 +213,8 @@ pip install tlabel[lerobot]  # 或：pip install pyarrow
 
 | 文档 | 说明 |
 |------|------|
+| [规范 v3.0](docs/spec/tlabel-spec-v3.md) | **规范性文本。** 完整标准：8 个核心字段、4 个可选扩展、三级符合性 |
+| [符合性测试向量](tests/conformance/cases.yaml) | 语言无关的测试向量，6 类共 26 个用例，任何实现都可以跑 |
 | [白皮书](docs/whitepaper_zh.md) | V3 为什么长这样——设计原则与三次失败 |
 | [Whitepaper (EN)](docs/whitepaper.md) | 英文版白皮书 |
 | [设计文档](docs/DESIGN.md) | 架构分层（V2.1 时代；Schema 已被 V3.0 取代） |

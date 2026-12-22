@@ -294,7 +294,7 @@ The validator reports the achieved level and cites the clause behind every error
 
 Three items are in progress:
 
-**A public conformance test suite.** The validator exists; the test corpus that lets a third-party implementation prove it agrees does not yet. This is the next piece required for the standard to be implementable outside this repository.
+**A public conformance test suite.** A seed corpus is published: [`tests/conformance/cases.yaml`](../tests/conformance/cases.yaml) holds 26 language-agnostic vectors across six categories — boundary, cross-implementation, migration, negative, positive, round-trip. `run_cases.py` runs them against any implementation with `--repo /path`; it does not import this codebase and does not require installing it. The cross-implementation category is the one that answers whether a third party can implement the spec independently. The corpus grows as gaps surface; it is not yet exhaustive.
 
 **Alignment with LeRobot's tactile reader.** The channel-provenance contract is agreed in discussion; it lands when the upstream reader does.
 

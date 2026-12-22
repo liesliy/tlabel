@@ -1,5 +1,5 @@
 """
-SynTouch BioTac 数据适配器 — 将BioTac多通道数据转换为TLabelData (Schema V2)
+SynTouch BioTac 数据适配器 — 将BioTac多通道数据转换为TLabelData (V2.1 内部结构)
 
 BioTac 是 SynTouch 公司的仿生触觉传感器，通过仿生指尖结构同时测量
 四种物理信号：
@@ -443,13 +443,13 @@ class SynTouchBioTacAdapter(DataAdapterBase):
     SynTouch BioTac 仿生触觉传感器数据适配器
 
     将 BioTac 的 4 通道数据（阻抗阵列、静态压力、动态压力、温度）
-    映射到 TLabel Schema V2 (14维)。
+    映射到 TLabelSchemaV2（14 维内部标注结构）。
 
     信号到 Schema 的映射：
       - impedance (19电极) → contact_region, contact_centroid, object_deformation
       - static pressure (PDC) → force_magnitude, contact (阈值判定)
       - dynamic pressure (PAC) → slip_event, texture 相关特征
-      - temperature → temperature (Schema V2 原生支持)
+      - temperature → temperature (V2.1 内部结构 原生支持)
 
     Compliance Level: L2 (提供 force_magnitude 等 L2 必选字段)
     """
@@ -461,7 +461,7 @@ class SynTouchBioTacAdapter(DataAdapterBase):
     # ─── 能力声明 ────────────────────────────────────────────────────────
 
     def get_capabilities(self) -> Dict[str, bool]:
-        """返回 BioTac 传感器在 Schema V2 下的能力声明"""
+        """返回 BioTac 传感器在 V2.1 内部模型下的能力声明"""
         return {
             "contact": True,
             # V3 的 contact_centroid 单位是 mm（TL-5.2-2）。电极位置是写死在
@@ -617,7 +617,7 @@ class SynTouchBioTacAdapter(DataAdapterBase):
                        sensor_specific: Optional[Dict[str, Any]] = None
                        ) -> TLabelSchemaV2:
         """
-        将单帧 BioTac 原始数据转换为 TLabel Schema V2
+        将单帧 BioTac 原始数据转换为 TLabel V2.1 内部结构
 
         参数:
             raw_frame_data: 字典，包含以下键：

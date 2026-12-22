@@ -1,5 +1,5 @@
 """
-Schema V2 → 14 维 float32 向量编码（LeRobot 两条路径的共享事实源）
+V2.1 内部结构 → 14 维 float32 向量编码（LeRobot 两条路径的共享事实源）
 
 TLabel 有两条写入 LeRobot 的路径，它们必须使用同一套编码规则：
 
@@ -186,7 +186,7 @@ def _scalar(value: Any, default: float) -> float:
 
 
 def encode_field(name: str, value: Any) -> float:
-    """按 Schema V2 字段名编码单个字段值。
+    """按 V2.1 内部结构 字段名编码单个字段值。
 
     未知字段名走保守回退：bool → 1.0/0.0，数值 → float，其余 → 0.0。
     """
@@ -240,7 +240,7 @@ def _read_field(sv2: Any, name: str) -> Any:
 
 
 def encode_schema_v2(sv2: Any, field_names: List[str] = None) -> List[float]:
-    """把一帧 Schema V2 编码为 float 列表。
+    """把一帧 V2.1 内部结构 编码为 float 列表。
 
     参数:
         sv2: ``TLabelSchemaV2`` 实例，或等价的 dict

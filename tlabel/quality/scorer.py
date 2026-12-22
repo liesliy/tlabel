@@ -12,7 +12,7 @@ QualityScorer — 数据质量评分引擎
 综合评分 = 加权平均，映射到 0-100
 等级: A(≥90) / B(≥75) / C(≥60) / D(≥40) / F(<40)
 
-v0.17 Breaking Change: 移除旧 22 维兼容逻辑，只使用 Schema V2 (14维)。
+v0.17 Breaking Change: 移除旧 22 维兼容逻辑，只使用 V2.1 内部结构 (14 维)。
 """
 
 import math
@@ -21,7 +21,7 @@ from typing import Dict, List, Optional
 from tlabel.core.types import TLabelData, TLabelFrame, _sv2_scalar
 
 
-# 14 维 Schema V2 特征完整列表
+# 14 维 V2.1 内部结构 特征完整列表
 SCHEMA_V2_DIMS = [
     "contact", "contact_centroid", "contact_region", "force_magnitude",
     "force_vector", "torque_vector", "slip_event", "slip_velocity",
@@ -29,7 +29,7 @@ SCHEMA_V2_DIMS = [
     "temperature", "confidence", "compliance_level",
 ]
 
-# Schema V2 标量数值字段（用于时序平滑度检测）
+# V2.1 内部结构 标量数值字段（用于时序平滑度检测）
 SCALAR_DIMS = [
     "contact", "force_magnitude", "slip_event",
     "object_deformation", "temperature", "confidence",
@@ -37,7 +37,7 @@ SCALAR_DIMS = [
 
 
 class QualityScorer:
-    """数据质量评分器 — 只使用 Schema V2"""
+    """数据质量评分器 — 只使用 V2.1 内部结构"""
 
     def __init__(self, verbose: bool = False):
         self.verbose = verbose
@@ -90,7 +90,7 @@ class QualityScorer:
 
     def _physical_consistency(self, data: TLabelData) -> tuple:
         """
-        物理一致性检查（Schema V2 字段名）：
+        物理一致性检查（V2.1 内部结构字段名）：
         - contact=0 时，force_magnitude应为0
         - contact=0 时，slip_event应为0
         - slip_event>0 时，contact应>0
@@ -166,7 +166,7 @@ class QualityScorer:
         return consistency, warnings
 
     def _temporal_smoothness(self, data: TLabelData) -> tuple:
-        """时序平滑度：检查相邻帧之间的突变（Schema V2 标量字段）"""
+        """时序平滑度：检查相邻帧之间的突变（V2.1 内部结构标量字段）"""
         warnings = []
         if len(data.frames) < 2:
             return 100.0, []
@@ -209,14 +209,14 @@ class QualityScorer:
         return smoothness, warnings
 
     def _completeness(self, data: TLabelData) -> tuple:
-        """完整性：检查字段缺失和全零比例（Schema V2 14维）"""
+        """完整性：检查字段缺失和全零比例（V2.1 内部结构 14 维）"""
         warnings = []
 
         keys = data.dimension_keys
         expected_dims = len(SCHEMA_V2_DIMS)  # 14
         dim_ratio = min(len(keys) / expected_dims, 1.0)
         if len(keys) < expected_dims:
-            warnings.append(f"维度不完整: {len(keys)}/{expected_dims} (Schema V2)")
+            warnings.append(f"维度不完整: {len(keys)}/{expected_dims} (V2.1 内部结构)")
 
         # Check all-zero frames
         all_zero_count = 0

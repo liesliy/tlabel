@@ -195,7 +195,7 @@ def demo(sensor: Optional[str] = None, **kwargs) -> TLabelData:
         frames.append(frame)
 
     # v0.23.3: 内置 demo 数据文件携带的是 22 维时代的旧 caps 结构
-    # （has_image / dimensions / 旧字段名），与 Schema V2 的 13 个能力键
+    # （has_image / dimensions / 旧字段名），与 V2.1 内部结构 的 13 个能力键
     # 没有可靠的逐键对应关系。原始旧 caps 完整保留在
     # episode_info.legacy_capabilities，不丢信息。
     #
@@ -292,7 +292,7 @@ def _build_gelsight_force_demo(data: TLabelData) -> TLabelData:
     from tlabel.predict.force_estimator import auto_force_estimate
     from tlabel.predict.engine import PredictEngine
 
-    # 步骤1: 清零force_magnitude（模拟无力传感器）— Schema V2
+    # 步骤1: 清零force_magnitude（模拟无力传感器）— V2.1 内部结构
     for frame in data.frames:
         frame.schema_v2.force_magnitude = None
         frame.schema_v2.force_vector = None
@@ -377,7 +377,7 @@ def _build_tactile_events_demo(data: TLabelData) -> TLabelData:
 
 def _build_realtime_sensor_demo(sensor: str) -> TLabelData:
     """
-    构建实时传感器Demo（paxini_gen3 / daimon_dm_tac）— Schema V2
+    构建实时传感器Demo（paxini_gen3 / daimon_dm_tac）— V2.1 内部结构
 
     由于这些传感器没有预设JSON文件，生成随机帧数据用于演示。
     v0.17: 直接构建 TLabelSchemaV2，不再使用旧 22 维 tlabel_v2 dict。
@@ -424,7 +424,7 @@ def _build_realtime_sensor_demo(sensor: str) -> TLabelData:
         deformation_mag = force_mag * 0.8
         contact_area = 1.0 * random.uniform(0.3, 0.7) if contact else 0.0
 
-        # Schema V2 compliance level
+        # V2.1 内部结构 compliance level
         compliance_level = "L2" if force_mag > 0 else "L1"
 
         # Build TLabelSchemaV2 directly
@@ -476,7 +476,7 @@ def _build_realtime_sensor_demo(sensor: str) -> TLabelData:
         }
         sensor_id = "daimon_dm_tac"
 
-    # Schema V2 capabilities（13 个合法能力键，compliance_level 属帧级元字段）
+    # V2.1 内部结构 capabilities（13 个合法能力键，compliance_level 属帧级元字段）
     caps = {
         "contact": True, "contact_centroid": False,
         "contact_region": False, "force_magnitude": True,

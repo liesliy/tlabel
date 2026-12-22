@@ -3,7 +3,7 @@ MLEngine — 基于梯度提升的预标注引擎
 
 v0.17 Breaking Change:
   - 移除 _compat 兼容层，所有字段通过 frame.schema_v2 直接访问
-  - FEATURE_FIELDS 只使用 Schema V2 字段名
+  - FEATURE_FIELDS 只使用 V2.1 内部结构 字段名
   - 移除旧字段名回退映射 (_FEATURE_FIELD_FALLBACK)
   - fit() 只检查 schema_v2 字段可用性
 
@@ -34,7 +34,7 @@ MIN_CLASSES = 2
 MIN_SAMPLES_PER_CLASS = 5
 MIN_TOTAL_SAMPLES = 30
 
-# Schema V2 特征字段列表（只使用 V2 字段名）
+# V2.1 内部结构 特征字段列表（只使用 V2 字段名）
 FEATURE_FIELDS = [
     "contact", "object_deformation", "force_magnitude",
     "slip_event", "confidence",
@@ -171,7 +171,7 @@ class MLEngine:
     """
     ML 预标注引擎
 
-    v0.17: 只使用 Schema V2 字段，不回退旧格式。
+    v0.17: 只使用 V2.1 内部结构 字段，不回退旧格式。
     """
 
     def __init__(self, config: Optional[MLEngineConfig] = None):

@@ -201,6 +201,8 @@ pip install tlabel[lerobot]  # or: pip install pyarrow
 
 | Document | Description |
 |----------|-------------|
+| [Specification v3.0](docs/spec/tlabel-spec-v3.md) | **Normative.** The complete standard: 8 core fields, 4 optional extensions, 3 conformance levels |
+| [Conformance vectors](tests/conformance/cases.yaml) | Language-agnostic test vectors, 26 cases in 6 categories. Any implementation can run them |
 | [Whitepaper](docs/whitepaper.md) | Why V3 looks the way it does — design rationale and the three failures behind it |
 | [中文白皮书](docs/whitepaper_zh.md) | 中文版白皮书 |
 | [Design Document](docs/DESIGN.md) | Architecture and layering (V2.1-era; schema superseded by V3.0) |

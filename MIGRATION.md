@@ -206,7 +206,9 @@ export TLABEL_STRICT_CAPABILITIES=1
 
 ### ⚠️ Breaking Change
 
-**v0.17.0 彻底移除了旧版 `tlabel_v2` (22维) 数据格式兼容。** 所有数据路径现在只走 **Schema V2 (14维结构化)**。
+**v0.17.0 彻底移除了旧版 `tlabel_v2` (22维) 数据格式兼容。** 从 v0.17 起，所有数据路径只走 **`TLabelSchemaV2`（14 维内部结构）**。
+
+> 注：v0.28.0 起对外导出的 JSON 是 V3.0 结构（8 个核心字段 + 4 个可选扩展），内部模型仍是这 14 维，由 `tlabel/v3/migrate.py` 转换。见 [v0.27 → v0.28](#v027--v028)。
 
 这意味着：
 - 旧的 `TLabelFrame.tlabel_v2` 字典属性已删除

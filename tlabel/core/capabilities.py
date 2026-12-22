@@ -197,7 +197,7 @@ def infer_capabilities_from_frames(frames: Iterable[object]) -> Dict[str, bool]:
     """扫描帧内容反推 capabilities 声明（13 键全集，未扫到的补 False）。
 
     为什么需要这个：旧 TLabel Format 文件的 capabilities 是 22 维时代的
-    ``has_image`` / ``dimensions`` 之类，与 Schema V2 的 13 个能力键没有
+    ``has_image`` / ``dimensions`` 之类，与 V2.1 内部结构 的 13 个能力键没有
     逐键对应关系，归一化后是空集。此时若退化为「只声明 contact: false」，
     导出文件的 ``capabilities`` 就与实际帧内容自相矛盾——例如文件里有
     106 帧 force_magnitude 真实数据，文件头却写没有，下游按 caps 解析会

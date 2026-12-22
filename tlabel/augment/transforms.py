@@ -4,14 +4,14 @@
 提供5种增强方法，每种方法接收 (T, D) numpy array，返回同形状 array。
 所有方法支持 seed 参数保证可复现性。
 
-v0.17 Breaking Change: 移除 LEGACY_V2_FEATURE_NAMES (22维)，只使用 Schema V2 (16列展开)。
+v0.17 Breaking Change: 移除 LEGACY_V2_FEATURE_NAMES (22维)，只使用 V2.1 内部结构 (16列展开)。
 """
 
 import numpy as np
 from typing import Tuple, Optional
 
 
-# v0.17: Schema V2 14维展开后的特征名称（向量展开为多列）= 16列
+# v0.17: V2.1 内部结构 14 维展开后的特征名称（向量展开为多列）= 16列
 FEATURE_NAMES = [
     "contact",              # 0
     "centroid_x",           # 1
@@ -31,7 +31,7 @@ FEATURE_NAMES = [
     "confidence",           # 15
 ]
 
-# 力相关维度索引（Schema V2 only）
+# 力相关维度索引（V2.1 内部结构 only）
 FORCE_DIM_INDICES = [3, 4, 5, 6]  # force_magnitude, force_x, force_y, force_z
 
 
@@ -118,7 +118,7 @@ def force_scale(data: np.ndarray, factor_range: Tuple[float, float] = (0.8, 1.2)
     力 magnitude 缩放 / Force magnitude scaling
 
     随机缩放力相关维度，模拟不同接触力度。
-    v0.17: 只使用 Schema V2 force indices。
+    v0.17: 只使用 V2.1 内部结构 force indices。
     """
     _validate_features(data)
     rng = np.random.RandomState(seed)

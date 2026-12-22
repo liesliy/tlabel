@@ -1,5 +1,5 @@
 """
-SharpaDex 数据适配器 — 将 SharpaDex v1.0 数据集转换为 TLabelData (Schema V2)
+SharpaDex 数据适配器 — 将 SharpaDex v1.0 数据集转换为 TLabelData (V2.1 内部结构)
 
 数据来源: Sharpa-Robotics/SharpaDex-v1.0 (HuggingFace, CC-BY-NC-4.0)
   ⚠ **License 是 CC-BY-NC-4.0，明确禁止商业使用**。旧版本这里写
@@ -735,7 +735,7 @@ class _TactileRawReader:
 class SharpaDexAdapter(DataAdapterBase):
     """SharpaDex 五指六轴触觉数据集适配器（LeRobot v2.1 / v3.0）
 
-    60 维触觉（2 手 × 5 指 × 6 轴）映射到 TLabel Schema V2 (14 维)。
+    60 维触觉（2 手 × 5 指 × 6 轴）映射到 TLabel V2.1 内部结构 (14 维)。
 
     信号到 Schema 的映射：
       - 各指力模长之和 → force_magnitude（N，可跨指相加的标量）
@@ -764,7 +764,7 @@ class SharpaDexAdapter(DataAdapterBase):
     # ─── 能力声明 ────────────────────────────────────────────────────────
 
     def get_capabilities(self) -> Dict[str, bool]:
-        """13 个合法能力键（Schema V2，规范 S-7.4-1）
+        """13 个合法能力键（V2.1 内部模型）
 
         ``texture_class`` 与 ``temperature`` 为 False：数据集没有温度传感器，
         纹理分类需要 tactile_raw 视频，本版本未实现。
@@ -1091,7 +1091,7 @@ class SharpaDexAdapter(DataAdapterBase):
     def extract_schema(self, raw_frame_data: Dict[str, Any],
                        _stats_out: Optional[List[Dict[str, Any]]] = None
                        ) -> TLabelSchemaV2:
-        """将单帧 60 维触觉读数转换为 TLabel Schema V2
+        """将单帧 60 维触觉读数转换为 TLabel V2.1 内部结构
 
         参数:
             raw_frame_data: 字典，包含：

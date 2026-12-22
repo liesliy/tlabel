@@ -4,7 +4,7 @@ TLabel Format v2 数据结构 — 统一触觉标注容器
 所有适配器输出此格式，review阶段交互完全统一。
 
 v0.17 Breaking Change: 彻底移除旧 tlabel_v2 字典格式兼容逻辑，
-所有数据只使用 Schema V2 (14维结构化) 路径。
+所有数据只使用 TLabelSchemaV2（14 维内部结构）路径。
 """
 
 import json
@@ -43,12 +43,12 @@ def _sv2_scalar(frame: "TLabelFrame", field: str, missing: Optional[float]) -> O
         标量 ``float``；布尔转 1.0/0.0；缺失或不可标量化时返回 ``missing``。
 
     Raises:
-        ValueError: ``frame.schema_v2`` 为 None（v0.17 起要求 Schema V2 数据）。
+        ValueError: ``frame.schema_v2`` 为 None（v0.17 起要求 V2.1 内部结构 数据）。
     """
     sv2 = frame.schema_v2
     if sv2 is None:
         raise ValueError(
-            f"frame.schema_v2 is None — v0.17 requires Schema V2 data. "
+            f"frame.schema_v2 is None — v0.17 requires V2.1 内部结构 data. "
             f"Field '{field}' cannot be accessed."
         )
     val = getattr(sv2, field, None)
@@ -74,7 +74,7 @@ class TLabelFrame:
         "image", "image_path",  # v0.12: 原始图像数据（numpy数组）或图像路径
         "primitive_label",  # v0.13: primitive名称，如 'wrap', 'lift', 'grasp'
         "primitive_confidence",  # v0.13: AI预标注的置信度 0.0-1.0
-        "schema_v2",  # v0.17: Schema V2.1 结构化标注 (TLabelSchemaV2) — 必填
+        "schema_v2",  # v0.17: V2.1 内部结构标注 (TLabelSchemaV2) — 必填
         "v3_field_status",  # V3 的 field_status 原样保留（仅在读 V3 文件时非空）
         "instance_id",  # v3.0: 多实例数据集里这一帧属于哪个传感器实例
     ]
@@ -184,7 +184,7 @@ class TLabelFrame:
         return patch_record
 
     def _apply_cascade(self, field: str, new_value: Any) -> List[Dict]:
-        """联动规则 — 物理一致性约束（Schema V2 字段）"""
+        """联动规则 — 物理一致性约束（V2.1 内部结构字段）"""
         sv2 = self.schema_v2
         cascades = []
 
@@ -266,7 +266,7 @@ class TLabelData:
     """
     统一触觉标注容器 — 所有适配器的输出
 
-    v0.17 Breaking Change: 所有数据通过 Schema V2 (14维) 访问。
+    v0.17 Breaking Change: 所有数据通过 V2.1 内部结构 (14 维) 访问。
 
     用法:
         data = tlabel.load("file.pkl")
@@ -409,7 +409,7 @@ class TLabelData:
 
     @property
     def dimension_keys(self) -> List[str]:
-        """返回14维 Schema V2.1 字段名列表"""
+        """返回 14 维内部结构的字段名列表"""
         return list(SCHEMA_V2_FIELD_NAMES)
 
     @property
@@ -735,12 +735,12 @@ class TLabelData:
 
     def describe(self, fields: Optional[List[str]] = None) -> Dict:
         """
-        统计摘要 — 类pandas describe（Schema V2 数值字段）
+        统计摘要 — 类 pandas describe（V2.1 内部结构数值字段）
         """
         if not self.frames:
             return {}
 
-        # Schema V2 的标量数值字段
+        # V2.1 内部结构 的标量数值字段
         SCALAR_FIELDS = [
             "contact", "force_magnitude", "slip_event",
             "object_deformation", "temperature", "confidence",
@@ -782,7 +782,7 @@ class TLabelData:
         return result
 
     def to_dict(self) -> Dict:
-        """转换为字典（Schema V2 格式）"""
+        """转换为字典（V2.1 内部结构）"""
         # v0.26（D8）：contact / slip_event 可为 None，`None > 0.5` 会抛 TypeError。
         # 只有明确的 True 才算接触帧；None 单独计数，不能混进「非接触」——
         # 那会把「不知道」统计成「没有」，下游据此算出的接触率是错的。

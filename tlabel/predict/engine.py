@@ -23,7 +23,7 @@ from tlabel.core.types import TLabelData, TLabelFrame, _sv2_scalar
 
 
 # ─────────────────────────────────────────────
-# Schema V2 字段访问辅助函数
+# V2.1 内部结构 字段访问辅助函数
 # ─────────────────────────────────────────────
 
 def _get_shear_magnitude(frame: TLabelFrame) -> float:
@@ -90,7 +90,7 @@ class PredictEngine:
         engine.apply(data, results, min_confidence=0.7)  # 只应用高置信预测
     """
 
-    # Schema V2 标量数值字段（用于 fit 统计）
+    # V2.1 内部结构 标量数值字段（用于 fit 统计）
     _STAT_FIELDS = [
         "contact", "force_magnitude", "slip_event",
         "object_deformation", "temperature", "confidence",

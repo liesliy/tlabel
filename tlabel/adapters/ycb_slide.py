@@ -337,7 +337,7 @@ class YCBSlideAdapter(BaseAdapter):
         return self.SENSOR_SPECIFIC_META
 
     def extract_schema(self, raw_frame_data) -> TLabelSchemaV2:
-        """将原始数据帧转换为 TLabel Schema V2（14维）
+        """将原始数据帧转换为 TLabelSchemaV2（14 维内部标注结构）
 
         参数:
             raw_frame_data: dict，包含以下键：
@@ -363,7 +363,7 @@ class YCBSlideAdapter(BaseAdapter):
 
     def _v2_to_schema_v2(self, tlabel_v2: Dict[str, Any],
                          *, image_ok: bool = True) -> TLabelSchemaV2:
-        """把 22 维 flat 特征映射到 14 维 Schema V2（L1 自评）。
+        """把 22 维 flat 特征映射到 14 维内部结构。
 
         ``load()`` 与 ``extract_schema()`` 共用。confidence 是按接触状态写死
         的常数，不是真实置信度估计。
@@ -411,7 +411,7 @@ class YCBSlideAdapter(BaseAdapter):
         return _schema
 
     def get_capabilities(self) -> Dict[str, bool]:
-        """13 个合法能力键（Schema V2，规范 S-7.4-1）。
+        """13 个合法能力键（V2.1 内部模型）。
 
         判定口径：以 load() 实际产出的帧内容为准，不按 extract_schema 的
         理论能力。compliance_level 是帧级元字段，不属于能力键（S-7.4-2）。

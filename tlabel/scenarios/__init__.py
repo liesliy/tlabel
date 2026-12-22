@@ -5,7 +5,7 @@ TLabel 场景模板（Scenario Template）— v0.24.0 新增
 primitive / 事件」，让使用者在标注前有一份可校验的场景基线。
 
 模板以 YAML 声明式定义，存放于本目录下的 <id>.yaml；所有字段名 /
-primitive 名 / 事件类型在加载时都会与代码中的 Schema V2 与 taxonomy 校验，
+primitive 名 / 事件类型在加载时都会与代码中的 V2.1 内部结构 与 taxonomy 校验，
 避免模板与代码漂移。
 
 用法：

@@ -1,5 +1,5 @@
 """
-XELA uSkin 数据适配器 — 将 UniTac-NV 公开数据集的 XELA CSV 转换为 TLabelData (Schema V2)
+XELA uSkin 数据适配器 — 将 UniTac-NV 公开数据集的 XELA CSV 转换为 TLabelData (V2.1 内部结构)
 
 XELA Robotics uSkin (uSPa 46 贴片) 是基于霍尔效应的分布式触觉传感器：
   - 4×6 = 24 个 taxel，每个 taxel 测量 3 轴力（X/Y 剪切 + Z 法向，见 XELA 官方文档）
@@ -173,7 +173,7 @@ def _taxel_positions(shape: Tuple[int, ...]) -> np.ndarray:
 class XelaUskinAdapter(DataAdapterBase):
     """XELA Robotics uSkin 分布式触觉传感器数据适配器（UniTac-NV CSV 格式）
 
-    将 uSkin 的 taxel 力阵列（24 taxel × 3 轴）映射到 TLabel Schema V2 (14维)。
+    将 uSkin 的 taxel 力阵列（24 taxel × 3 轴）映射到 TLabelSchemaV2（14 维内部标注结构）。
 
     信号到 Schema 的映射：
       - taxel 力矩阵 → contact（偏差阈值判定）、contact_centroid（力加权质心）
@@ -197,7 +197,7 @@ class XelaUskinAdapter(DataAdapterBase):
     # ─── 能力声明 ────────────────────────────────────────────────────────
 
     def get_capabilities(self) -> Dict[str, bool]:
-        """返回 uSkin 数据源在 Schema V2 下的能力声明
+        """返回 uSkin 数据源在 V2.1 内部模型下的能力声明
 
         键集与 schema/tlabel-schema.json 的 capabilities 定义一致（13 维，
         不含 compliance_level 元字段）。force_magnitude / force_vector 需要
@@ -275,7 +275,7 @@ class XelaUskinAdapter(DataAdapterBase):
     def extract_schema(self, raw_frame_data: Dict[str, Any],
                        sensor_specific: Optional[Dict[str, Any]] = None
                        ) -> TLabelSchemaV2:
-        """将单帧 uSkin 原始数据转换为 TLabel Schema V2
+        """将单帧 uSkin 原始数据转换为 TLabel V2.1 内部结构
 
         参数:
             raw_frame_data: 字典，包含以下键：

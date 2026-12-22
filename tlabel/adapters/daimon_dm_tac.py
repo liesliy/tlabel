@@ -60,7 +60,7 @@ class DaimonDmTacAdapter(SensorAdapterBase):
         return [".avi", ".bag"]
 
     def get_capabilities(self) -> Dict[str, bool]:
-        """13 个合法能力键（Schema V2，规范 S-7.4-1）。
+        """13 个合法能力键（V2.1 内部模型）。
 
         判定口径：以 load() 实际产出的帧内容为准，不按 extract_schema 的
         理论能力。compliance_level 是帧级元字段，不属于能力键（S-7.4-2）。
@@ -159,10 +159,10 @@ class DaimonDmTacAdapter(SensorAdapterBase):
     def extract_schema(self, raw_frame_data,
                        sensor_specific: Optional[Dict[str, Any]] = None
                        ) -> "TLabelSchemaV2":
-        """从 DM-Tac 三路场数据提取 Schema V2 格式
+        """从 DM-Tac 三路场数据提取 V2.1 内部结构 格式
 
         将 deformation / shear / depth 三路视觉触觉数据映射为
-        14 维结构化 TLabel Schema V2 标注。
+        14 维结构化 TLabel V2.1 内部结构 标注。
 
         作为实时传感器适配器，extract_schema 主要在 load() 路径中
         被间接调用（通过 TLabelSchemaV2.from_tlabel_v1）。此处提供
@@ -264,7 +264,7 @@ class DaimonDmTacAdapter(SensorAdapterBase):
             # 简单阈值法判定滑移
             slip_event = shear_mag > 0.15
 
-        # ── 构造 Schema V2 ────────────────────────────────────────────
+        # ── 构造 V2.1 内部结构 ────────────────────────────────────────────
         schema = TLabelSchemaV2(
             contact=contact,
             contact_centroid=contact_centroid,

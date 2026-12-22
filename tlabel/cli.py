@@ -9,7 +9,7 @@ TLabel CLI — 命令行工具
   tlabel template list      列出所有场景模板
   tlabel template validate  校验场景模板（id 或 --all）
 
-v0.17.0 更新: validate 命令支持 14 维 Schema V2 校验，向后兼容 22 维旧格式
+v0.17.0 更新: validate 命令支持 14 维内部结构校验，向后兼容 22 维旧格式
 v0.24.0 更新: 新增 template 命令（场景模板 list / validate）
 """
 
@@ -23,11 +23,11 @@ from typing import Optional, List, Dict, Any, Tuple
 from tlabel.core.schema import SCHEMA_V2_FIELD_NAMES
 
 
-# 14 维 Schema V2 特征空间字段列表
+# 14 维内部结构特征空间字段列表
 SCHEMA_V2_DIMENSIONS = list(SCHEMA_V2_FIELD_NAMES)
 
 #: validate 接受的 format 标记。``tlabel_v2`` 是旧 22 维格式的标记，
-#: ``tlabel_schema_v2`` 是 Schema V2 导出器（core/types.py 的 to_dict）写入的标记。
+#: ``tlabel_schema_v2`` 是 V2.1 内部结构导出器（core/types.py 的 to_dict）写入的标记。
 #: 两者都是本工具产出的合法格式，校验时不能只认其中一个。
 _ACCEPTED_FORMAT_TAGS = ("tlabel_v2", "tlabel_schema_v2")
 
@@ -211,7 +211,7 @@ def _validate_json_file(path: Path) -> List[ValidationResult]:
             # 校验第一帧的维度数据
             frame0 = frames[0]
             if "schema_v2" in frame0:
-                # v0.17+: Schema V2 格式（14维）
+                # v0.17+: V2.1 内部结构格式（14 维）
                 results.extend(_validate_schema_v2_dict(frame0["schema_v2"], "frames[0]"))
             elif "tlabel_v2" in frame0:
                 # 旧格式（22维），向后兼容
@@ -268,8 +268,8 @@ def _validate_tlabel_v2_dict(tlabel_v2: Dict, prefix: str) -> List[ValidationRes
     """
     校验单个 tlabel_v2 字典的维度完整性（旧 22 维格式）。
     
-    自动检测：如果 dict 包含 Schema V2 特征字段（如 contact_centroid, compliance_level），
-    则使用 14 维 Schema V2 校验；否则使用旧 22 维校验。
+    自动检测：如果 dict 包含 V2.1 内部结构特征字段（如 contact_centroid, compliance_level），
+    则使用 14 维内部结构校验；否则使用旧 22 维校验。
     """
     results = []
     
@@ -315,7 +315,7 @@ def _validate_tlabel_v2_dict(tlabel_v2: Dict, prefix: str) -> List[ValidationRes
 
 
 def _validate_schema_v2_dict(schema_v2: Dict, prefix: str) -> List[ValidationResult]:
-    """校验 Schema V2 (14维) 字典的完整性和类型合法性"""
+    """校验 V2.1 内部结构（14 维）字典的完整性和类型合法性"""
     results = []
 
     if not isinstance(schema_v2, dict):
@@ -329,7 +329,7 @@ def _validate_schema_v2_dict(schema_v2: Dict, prefix: str) -> List[ValidationRes
             results.append(ValidationResult("error",
                 f"缺少必填字段 '{field}'", f"{prefix}.{field}"))
 
-    # contact 类型检查（Schema V2 中应为 bool 或 0/1）
+    # contact 类型检查（V2.1 内部结构中应为 bool 或 0/1）
     if "contact" in schema_v2:
         val = schema_v2["contact"]
         if val is not None and not isinstance(val, (bool, int, float)):
@@ -391,7 +391,7 @@ def _validate_schema_v2_dict(schema_v2: Dict, prefix: str) -> List[ValidationRes
     if covered < total:
         missing = [d for d in SCHEMA_V2_DIMENSIONS if d not in schema_v2]
         results.append(ValidationResult("info",
-            f"覆盖 {covered}/{total} 维 (Schema V2)，缺少: {', '.join(missing[:5])}{'...' if len(missing) > 5 else ''}",
+            f"覆盖 {covered}/{total} 维 (V2.1 内部结构)，缺少: {', '.join(missing[:5])}{'...' if len(missing) > 5 else ''}",
             f"{prefix}"))
 
     return results
@@ -466,7 +466,7 @@ def _validate_auto_detect(path: Path) -> List[ValidationResult]:
             results.append(ValidationResult("info", f"成功加载，共 {len(data.frames)} 帧"))
             if data.frames:
                 frame0 = data.frames[0]
-                # v0.17: Schema V2 only
+                # v0.17: V2.1 内部结构 only
                 if hasattr(frame0, "schema_v2") and frame0.schema_v2 is not None:
                     results.extend(_validate_schema_v2_dict(frame0.schema_v2.to_dict(), "frame[0]"))
                 else:
@@ -563,7 +563,7 @@ def _adapter_detail(adapter_cls, with_image_shape: bool = False) -> dict:
 
 
 def _print_capabilities_table(caps: dict) -> None:
-    """按 Schema V2 的 14 维顺序打印能力明细。
+    """按 V2.1 内部结构的 14 维顺序打印能力明细。
 
     顺序固定用 ``SCHEMA_V2_FIELD_NAMES`` 而不是 ``CAPABILITY_KEYS``（后者是 frozenset，
     迭代顺序不稳定）。``compliance_level`` 是帧级元字段，不属于能力键，会被过滤掉。
@@ -690,7 +690,7 @@ def cmd_info(args):
         active_v2 = [k for k, v in caps.items() if v and k in SCHEMA_V2_DIMENSIONS]
         active_legacy = [k for k, v in caps.items() if v and k in LEGACY_V2_DIMENSIONS]
         if active_v2:
-            print(f"  活跃维度 (Schema V2): {len(active_v2)}/14")
+            print(f"  活跃维度 (V2.1 内部结构): {len(active_v2)}/14")
         if active_legacy:
             print(f"  活跃维度 (legacy): {len(active_legacy)}/22")
         print()

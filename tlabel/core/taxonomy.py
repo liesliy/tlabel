@@ -1,5 +1,5 @@
 """
-Taxonomy 系统 — v0.14.0 新增, v0.17 Breaking Change: Schema V2 Only
+Taxonomy 系统 — v0.14.0 新增, v0.17 Breaking Change: V2.1 内部结构 Only
 
 管理可用的 Motor Primitive 子集，支持内置默认 + 用户自定义扩展。
 
@@ -9,7 +9,7 @@ Taxonomy 系统 — v0.14.0 新增, v0.17 Breaking Change: Schema V2 Only
 - 规则引擎定位为"辅助预标注"，不是权威分类器
 
 v0.17 Breaking Change:
-- conditions 字段名更新为 Schema V2 (14维) 字段名
+- conditions 字段名更新为 V2.1 内部结构 (14 维) 字段名
   - deformation_magnitude → object_deformation
   - shear_field_magnitude → force_vector_magnitude (从 force_vector 计算，L3-only)
 - evaluate_rule() 直接访问 frame.schema_v2，不再使用 _resolve_condition_field
@@ -27,7 +27,7 @@ class PrimitiveRule:
     description: str                   # 物理含义描述
     physical_definition: str           # 物理定义（文字）
 
-    # 判定条件（基于 Schema V2 字段）
+    # 判定条件（基于 V2.1 内部结构 字段）
     # 格式: {"field_name": {"op": ">", "threshold": 0.2}}
     # 支持的 op: ">", "<", ">=", "<=", "==", "between"
     # "between" 使用 "range": (low, high) 代替 "threshold"
@@ -133,7 +133,7 @@ DEFAULT_PRIMITIVE_NAMES = list(DEFAULT_PRIMITIVE_RULES.keys())
 
 def evaluate_rule(rule: "PrimitiveRule", frame) -> Tuple[bool, float]:
     """
-    评估 PrimitiveRule 对单帧的匹配度（Schema V2 only）。
+    评估 PrimitiveRule 对单帧的匹配度（仅 V2.1 内部结构）。
 
     直接从 frame.schema_v2 获取字段值。
 
@@ -195,7 +195,7 @@ def _resolve_field_value(sv2, frame, field_name: str) -> float:
         return 0.0
 
     if field_name == "contact_area":
-        # Schema V2 中 contact_area 在 sensor_specific
+        # V2.1 内部结构 中 contact_area 在 sensor_specific
         ss = frame.sensor_specific
         if ss and "contact_area" in ss:
             return float(ss["contact_area"])

@@ -46,7 +46,7 @@ class PaxiniPX6DAdapter(SensorAdapterBase):
     def get_capabilities(self) -> Dict[str, bool]:
         """返回占位符能力声明（全部为 False，表示暂未实现）
 
-        包含 Schema V2 的 13 个能力键，值统一为 False。
+        包含 V2.1 内部结构 的 13 个能力键，值统一为 False。
         注意：compliance_level 是帧级元字段，不属于能力键（规范 S-7.4-2）。
         """
         return {

@@ -1,12 +1,12 @@
 """
-Force Estimator — v0.14.0 新增, v0.17 Breaking Change Schema V2 Only
+Force Estimator — v0.14.0 新增, v0.17 Breaking Change V2.1 内部结构 Only
 
 从视触觉传感器数据（形变、图像）推断力的大小。
 让只有 GelSight / DIGIT / PaXini 等视触觉传感器（无F/T传感器）的用户也能进行 primitive 标注。
 
 核心物理模型:
   - F = k × δ  (弹性体刚度 × 形变量)
-  - 形变来源: object_deformation 字段 (Schema V2) / 图像帧差异
+  - 形变来源: object_deformation 字段 (V2.1 内部结构) / 图像帧差异
 
 v0.17 Breaking Change:
   - 移除 _compat 兼容层，直接访问 frame.schema_v2

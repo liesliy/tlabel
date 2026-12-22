@@ -17,7 +17,7 @@ class AugmentEngine:
     """
     触觉数据增强引擎 / Tactile data augmentation engine
 
-    支持对 (T, D) 特征矩阵链式应用多种增强方法（v0.17: 适配 Schema V2 16列展开）。
+    支持对 (T, D) 特征矩阵链式应用多种增强方法（v0.17: 适配 V2.1 内部结构 16 列展开）。
 
     Attributes:
         AVAILABLE_METHODS: 可用的增强方法注册表
@@ -44,7 +44,7 @@ class AugmentEngine:
                 params: Optional[Dict[str, dict]] = None,
                 seed: Optional[int] = None) -> np.ndarray:
         """
-        对特征序列应用增强 / Apply augmentation to feature sequence (v0.17: Schema V2 16-dim)
+        对特征序列应用增强 / Apply augmentation to feature sequence (v0.17: V2.1 内部结构 16-dim)
 
         Args:
             features: shape (T, D) 的特征矩阵

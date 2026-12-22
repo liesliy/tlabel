@@ -3,7 +3,7 @@
   "title": "TLabel Schema V2.1",
   "version": "2.1.0",
   "deprecated": true,
-  "description": "【已废弃】Schema V2.1（14 维 + L1-L4）。TLabel 唯一权威定义见 牛宿科技/TLabel标准_v3.0_唯一正本.md（v3.0.0，159 条）。本文件因 tlabel/validate.py 依赖而保留原结构，V3 校验器落地后随代码一并替换。原件封存于 _archive/标准历史_20261202/tlabel-repo-old-spec/。",
+  "description": "【已废弃】Schema V2.1（14 维 + L1-L4），即适配器内部模型。TLabel 现行规范是 docs/spec/tlabel-spec-v3.md（TLabel-SPEC-3.0.0，8 个核心字段 + 4 个可选扩展，三级符合性）。本文件因测试与 validate 依赖而保留原结构，只用于校验内部模型输出，不描述对外契约。",
   "type": "object",
   "required": [
     "schema_version",

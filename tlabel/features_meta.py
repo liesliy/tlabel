@@ -1,7 +1,7 @@
 """
 TLabel v0.7 Feature Metadata Registry
 
-v0.17: 新增 Schema V2.1 (14维结构化) 元数据定义。
+v0.17: 新增 TLabelSchemaV2（14 维内部结构）元数据定义。
 保留原22维 FEATURE_REGISTRY 向后兼容，新增 SCHEMA_V2_METADATA。
 """
 
@@ -14,7 +14,7 @@ FEATURE_CATEGORIES = ["deformation", "gradient", "force_semantic", "temporal"]
 # 力相关度级别
 FORCE_CORRELATION_LEVELS = ["direct", "high", "moderate", "low", "indirect"]
 
-# Schema V2.1 语义类别（设计文档 §3.2）
+# V2.1 内部结构语义类别
 SCHEMA_V2_CATEGORIES = {
     "spatial": ["contact", "contact_centroid", "contact_region", "object_deformation"],
     "mechanical": ["force_magnitude", "force_vector", "torque_vector"],
@@ -339,12 +339,12 @@ def get_deprecated_features() -> List[str]:
 
 
 def get_feature_metadata_summary() -> Dict[str, Dict[str, Any]]:
-    """获取全部特征元数据（用于to_dict输出）— v0.17: Schema V2 优先"""
+    """获取全部特征元数据（用于to_dict输出）— v0.17: V2.1 内部结构 优先"""
     return SCHEMA_V2_METADATA
 
 
 # ================================================================
-# Schema V2.1 — 14维结构化元数据（v0.17 新增）
+# V2.1 内部结构 — 14 维元数据（v0.17 新增）
 # ================================================================
 
 SCHEMA_V2_METADATA: Dict[str, Dict[str, Any]] = {
@@ -497,12 +497,12 @@ SCHEMA_V2_METADATA: Dict[str, Dict[str, Any]] = {
 
 
 def get_schema_v2_metadata(field_name: str) -> Optional[Dict[str, Any]]:
-    """获取 Schema V2.1 单个字段的元数据"""
+    """获取 V2.1 内部结构单个字段的元数据"""
     return SCHEMA_V2_METADATA.get(field_name)
 
 
 def get_schema_v2_metadata_summary() -> Dict[str, Dict[str, Any]]:
-    """获取 Schema V2.1 全部14维元数据"""
+    """获取 V2.1 内部结构全部 14 维元数据"""
     return SCHEMA_V2_METADATA
 
 

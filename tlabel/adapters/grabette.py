@@ -1,5 +1,5 @@
 """
-Grabette 数据适配器 — 将 Grabette Tactile 数据集转换为 TLabelData (Schema V2)
+Grabette 数据适配器 — 将 Grabette Tactile 数据集转换为 TLabelData (V2.1 内部结构)
 
 数据来源: CarolinePascal/grabette-tactile-full-synced (HuggingFace, Apache-2.0)
   - LeRobot v3.0 格式，48 episodes / 19,353 帧 / 50 fps
@@ -258,7 +258,7 @@ class GrabetteAdapter(DataAdapterBase):
     """Grabette 双阵列触觉数据集适配器（LeRobot v3.0 parquet）
 
     将两个尺寸不同的压力网格（6×6 与 4×8，各 taxel 单轴法向读数）映射到
-    TLabel Schema V2 (14维)。
+    TLabel V2.1 内部结构 (14 维)。
 
     信号到 Schema 的映射：
       - 网格压力积分 → contact（总和超阈值）；积分值本身挂
@@ -300,7 +300,7 @@ class GrabetteAdapter(DataAdapterBase):
     # ─── 能力声明 ────────────────────────────────────────────────────────
 
     def get_capabilities(self) -> Dict[str, bool]:
-        """13 个合法能力键（Schema V2，规范 S-7.4-1）
+        """13 个合法能力键（V2.1 内部模型）
 
         以 load() 实际产出的帧内容为准。P9/T0-11 起 force_magnitude /
         object_deformation 声明为 False：传感器产出的是无量纲压力积分和压力
@@ -467,7 +467,7 @@ class GrabetteAdapter(DataAdapterBase):
     def extract_schema(self, raw_frame_data: Dict[str, Any],
                        _stats_out: Optional[List[Dict[str, Any]]] = None
                        ) -> TLabelSchemaV2:
-        """将单帧双阵列压力数据转换为 TLabel Schema V2
+        """将单帧双阵列压力数据转换为 TLabel V2.1 内部结构
 
         参数:
             raw_frame_data: 字典，包含：

@@ -3,7 +3,7 @@ TLabel Format 适配器
 
 用于直接加载 TLabel Format v2 JSON 文件，绕过原始传感器格式转换。
 
-v0.17: 新增 Schema V2 支持 — 可加载/验证/导出14维结构化标注格式。
+v0.17: 新增 TLabelSchemaV2 支持 — 可加载/验证/导出 14 维内部标注格式。
 """
 
 import json
@@ -97,7 +97,7 @@ class TLabelAdapter(BaseAdapter):
         return cleaned
 
     def extract_schema(self, raw_frame_data: Union[TLabelFrame, Dict]) -> TLabelSchemaV2:
-        """将原始数据帧转换为 TLabel Schema V2 (14维结构化)
+        """将原始数据帧转换为 TLabelSchemaV2（14 维内部标注结构）
 
         TLabel Format适配器策略:
           - 如果frame已有schema_v2，直接返回
@@ -108,7 +108,7 @@ class TLabelAdapter(BaseAdapter):
             raw_frame_data: TLabelFrame实例或tlabel_v2字典
 
         Returns:
-            TLabelSchemaV2 — 14维结构化标注
+            TLabelSchemaV2 — 14 维内部标注结构
         """
         if isinstance(raw_frame_data, TLabelFrame):
             return raw_frame_data.to_schema_v2()
@@ -211,14 +211,14 @@ class TLabelAdapter(BaseAdapter):
 
 
 # ============================================================
-# Schema V2 辅助函数
+# V2.1 内部结构 辅助函数
 # ============================================================
 
 def validate_schema_v2_dict(schema_dict: Dict) -> Tuple[bool, List[str]]:
-    """验证 Schema V2 字典的完整性和合规性
+    """验证 V2.1 内部结构字典的完整性和合规性
 
     Args:
-        schema_dict: 包含14维 Schema V2 字段的字典
+        schema_dict: 包含14 维 V2.1 内部结构 字段的字典
 
     Returns:
         (is_valid, errors): is_valid=True 表示通过；errors 是错误消息列表
@@ -228,11 +228,11 @@ def validate_schema_v2_dict(schema_dict: Dict) -> Tuple[bool, List[str]]:
 
 
 def validate_schema_v2_json(json_path: Union[str, Path]) -> Tuple[bool, List[str]]:
-    """验证 JSON 文件中的 Schema V2 数据
+    """验证 JSON 文件中的 V2.1 内部结构数据
 
     支持两种格式:
-    1. 独立 Schema V2 JSON: 顶层包含 schema_v2 字段或直接是14维字段
-    2. TLabel Format JSON: frames[].schema_v2 中包含14维字段
+    1. 独立 V2.1 内部结构 JSON: 顶层包含 schema_v2 字段或直接是 14 维内部字段
+    2. TLabel Format JSON: frames[].schema_v2 中包含14 维字段
 
     Args:
         json_path: JSON 文件路径
@@ -246,7 +246,7 @@ def validate_schema_v2_json(json_path: Union[str, Path]) -> Tuple[bool, List[str
 
     all_errors = []
 
-    # 格式1: 独立 Schema V2 JSON（顶层直接包含14维字段）
+    # 格式1: 独立 V2.1 内部结构 JSON（顶层直接包含 14 维字段）
     if "compliance_level" in raw:
         is_valid, errors = validate_schema_v2_dict(raw)
         if not is_valid:
@@ -286,7 +286,7 @@ def validate_schema_v2_json(json_path: Union[str, Path]) -> Tuple[bool, List[str
 def convert_tlabel_v1_to_v2(tlabel_v2_dict: Dict,
                              confidence: float = 1.0,
                              compliance_level: str = "L1") -> TLabelSchemaV2:
-    """将22维 tlabel_v2 字典转换为14维 Schema V2 结构化标注
+    """将22维 tlabel_v2 字典转换为14 维 V2.1 内部结构 结构化标注
 
     便捷函数，用于将旧格式数据一次性转换为新Schema。
 
@@ -296,7 +296,7 @@ def convert_tlabel_v1_to_v2(tlabel_v2_dict: Dict,
         compliance_level: 指定 Compliance Level (L1-L4)
 
     Returns:
-        TLabelSchemaV2 — 14维结构化标注
+        TLabelSchemaV2 — 14 维内部标注结构
     """
     v1_dict = dict(tlabel_v2_dict)
     v1_dict["confidence"] = confidence
@@ -307,7 +307,7 @@ def convert_tlabel_v1_to_v2(tlabel_v2_dict: Dict,
 
 def export_schema_v2(data: TLabelData, output_path: Union[str, Path],
                      include_tlabel_v2: bool = True) -> Dict:
-    """将 TLabelData 导出为包含 Schema V2 的 JSON 文件
+    """将 TLabelData 导出为包含 V2.1 内部结构 的 JSON 文件
 
     在原有 TLabel Format 输出基础上，每帧追加 schema_v2 字段。
     同时在顶层输出 schema_v2_frames 列表，方便批量读取。

@@ -374,9 +374,9 @@ def tlabel_to_ftp1(
     elif tactile_type == "binary":
         tactile_data = _extract_binary_data(data)
 
-    # 如果没找到raw数据，尝试从 Schema V2 特征构造降级数据
+    # 如果没找到raw数据，尝试从 V2.1 内部结构 特征构造降级数据
     if tactile_data is None:
-        # 降级方案：用 Schema V2 (14维) 特征作为matrix数据
+        # 降级方案：用 14 维内部结构特征作为 matrix 数据
         feature_matrix = []
         for frame in data.frames:
             sv2 = frame.schema_v2

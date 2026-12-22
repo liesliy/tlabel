@@ -960,7 +960,7 @@ class DaimonAdapter(BaseAdapter):
         return self.SENSOR_SPECIFIC_META
 
     def get_capabilities(self) -> Dict[str, bool]:
-        """13 个合法能力键（Schema V2，规范 S-7.4-1）。
+        """13 个合法能力键（V2.1 内部模型）。
 
         判定口径：以 load() 实际产出的帧内容为准，不按 extract_schema 的
         理论能力。compliance_level 是帧级元字段，不属于能力键（S-7.4-2）。
@@ -1004,7 +1004,7 @@ class DaimonAdapter(BaseAdapter):
     def extract_schema(self, raw_frame_data: Union[TLabelFrame, Dict],
                        sensor_specific: Optional[Dict[str, Any]] = None
                        ) -> TLabelSchemaV2:
-        """将原始数据帧转换为 TLabel Schema V2 (14维结构化)
+        """将原始数据帧转换为 TLabelSchemaV2（14 维内部标注结构）
 
         Daimon适配器策略:
           - contact: 从tlabel_v2.contact或视频特征推断
@@ -1018,7 +1018,7 @@ class DaimonAdapter(BaseAdapter):
             raw_frame_data: TLabelFrame实例或tlabel_v2字典
 
         Returns:
-            TLabelSchemaV2 — 14维结构化标注
+            TLabelSchemaV2 — 14 维内部标注结构
         """
         # 统一获取 tlabel_v2 字典和 sensor_specific
         if isinstance(raw_frame_data, TLabelFrame):

@@ -146,7 +146,7 @@ def generate_panel_html(
 <div style="display:flex;gap:16px;padding:16px 20px;">
   <!-- Radar Chart -->
   <div style="flex:1;background:#fff;border-radius:10px;padding:12px;border:1px solid #e9ecef;">
-    <div style="font-size:12px;color:#868e96;margin-bottom:4px;" data-i18n="chart.radar">14维Schema</div>
+    <div style="font-size:12px;color:#868e96;margin-bottom:4px;" data-i18n="chart.radar">14 维Schema</div>
     <canvas id="{tid}-radar" width="360" height="340" style="width:100%;"></canvas>
   </div>
   <!-- Tactile Image (v0.12) -->
@@ -596,7 +596,7 @@ def generate_panel_html(
       'stats.frames': '帧数', 'stats.duration': '时长', 'stats.contact': '接触率',
       'stats.slip': '滑移率', 'stats.modified': '已修正',
       'timeline.title': '时间轴',
-      'chart.radar': '14维Schema',
+      'chart.radar': '14 维Schema',
       'detail.title': '帧详情',
       'batch.title': '区间批量修正',
       'batch.frameRange': '帧范围：',
@@ -657,7 +657,7 @@ def generate_panel_html(
       'stats.count': '计数', 'stats.mean': '均值', 'stats.std': '标准差',
       'stats.min': '最小值', 'stats.max': '最大值',
       'stats.p25': '25%分位', 'stats.p50': '中位数', 'stats.p75': '75%分位',
-      // Radar chart i18n labels (dimension names — Schema V2 14维)
+      // Radar chart i18n labels (dimension names — V2.1 内部结构 14 维)
       'dim.contact': '接触', 'dim.contact_centroid': '质心', 'dim.contact_region': '区域',
       'dim.force_magnitude': '力度', 'dim.force_vector': '力向',
       'dim.torque_vector': '扭矩', 'dim.slip_event': '滑移',
@@ -732,7 +732,7 @@ def generate_panel_html(
       'stats.count': 'count', 'stats.mean': 'mean', 'stats.std': 'std',
       'stats.min': 'min', 'stats.max': 'max',
       'stats.p25': '25%', 'stats.p50': '50%', 'stats.p75': '75%',
-      // Radar chart i18n labels (dimension names — Schema V2 14维)
+      // Radar chart i18n labels (dimension names — V2.1 内部结构 14 维)
       'dim.contact': 'Contact', 'dim.contact_centroid': 'Centroid', 'dim.contact_region': 'Region',
       'dim.force_magnitude': 'Force', 'dim.force_vector': 'Force Vec',
       'dim.torque_vector': 'Torque', 'dim.slip_event': 'Slip',
@@ -883,7 +883,7 @@ def generate_panel_html(
   }}
 
   // ===== Radar Chart =====
-  // i18n keys for radar labels (mapped to dim.* keys in I18N — Schema V2 14维)
+  // i18n keys for radar labels (mapped to dim.* keys in I18N — V2.1 内部结构 14 维)
   const radarLabelKeys = ['dim.contact','dim.contact_centroid','dim.contact_region',
     'dim.force_magnitude','dim.force_vector','dim.torque_vector',
     'dim.slip_event','dim.slip_velocity','dim.manipulation_phase',
@@ -899,7 +899,7 @@ def generate_panel_html(
 
     const cx = W / 2, cy = H / 2, R = 130;
     const n = radarLabelKeys.length;
-    // v0.17: Schema V2 (14维) only — 直接从 schema_v2 提取
+    // v0.17: V2.1 内部结构 (14 维) only — 直接从 schema_v2 提取
     const sv2 = tv2.schema_v2 || tv2;
     const values = radarLabelKeys.map((lblKey, i) => {{
       const v2Key = lblKey.replace('dim.', '');
@@ -1224,7 +1224,7 @@ def generate_panel_html(
     
     for (var i = 0; i < frames.length; i++) {{
       var tv2 = frames[i].schema_v2 || {{}};
-      // v0.17: Schema V2 字段优先，回退旧字段名
+      // v0.17: V2.1 内部结构 字段优先，回退旧字段名
       var sv2 = frames[i].schema_v2 || null;
       var force = sv2 ? (sv2.force_magnitude || 0) : (tv2.force_magnitude || 0);
       // v0.26（D8）：保留三态。`|| 0` 会把未知压成 0，下面 "contact < 0.3"

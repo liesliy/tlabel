@@ -133,7 +133,7 @@ class TashanTsFAAdapter(DataAdapterBase):
         return [".hdf5", ".h5"]
 
     def get_capabilities(self) -> Dict[str, bool]:
-        """Schema V2 能力声明
+        """V2.1 内部结构 能力声明
 
         TS-F-A 是力传感器（非视觉触觉），只能提供接触检测与法向力，
         无法提供形变、纹理、滑移等视觉类传感器能力。
@@ -225,7 +225,7 @@ class TashanTsFAAdapter(DataAdapterBase):
         return self.SENSOR_SPECIFIC_META
 
     def extract_schema(self, raw_frame_data: Dict[str, Any]) -> TLabelSchemaV2:
-        """将 Tashan TS-F-A 原始数据转换为 TLabel Schema V2
+        """将 Tashan TS-F-A 原始数据转换为 TLabel V2.1 内部结构
 
         参数:
             raw_frame_data: dict，至少包含

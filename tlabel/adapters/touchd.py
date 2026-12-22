@@ -453,7 +453,7 @@ class ToucHDAdapter(BaseAdapter):
         return [".json"]
 
     def get_capabilities(self) -> Dict[str, bool]:
-        """13 个合法能力键（Schema V2，规范 S-7.4-1）。
+        """13 个合法能力键（V2.1 内部模型）。
 
         判定口径：以 load() 实际产出的帧内容为准，不按 extract_schema 的
         理论能力。compliance_level 是帧级元字段，不属于能力键（S-7.4-2）。
@@ -584,7 +584,7 @@ class ToucHDAdapter(BaseAdapter):
         return self.FRAMES_OF_REFERENCE
 
     def extract_schema(self, raw_frame_data: Union[TLabelFrame, Dict]) -> TLabelSchemaV2:
-        """将原始数据帧转换为 TLabel Schema V2 (14维结构化)
+        """将原始数据帧转换为 TLabelSchemaV2（14 维内部标注结构）
 
         ToucHD适配器策略（L3 — 唯一拥有完整3D力标签的数据集）:
           - contact: 从tlabel_v2.contact推断
@@ -597,7 +597,7 @@ class ToucHDAdapter(BaseAdapter):
             raw_frame_data: TLabelFrame实例或tlabel_v2字典
 
         Returns:
-            TLabelSchemaV2 — 14维结构化标注
+            TLabelSchemaV2 — 14 维内部标注结构
         """
         # 统一获取 tlabel_v2 字典和 sensor_specific
         if isinstance(raw_frame_data, TLabelFrame):

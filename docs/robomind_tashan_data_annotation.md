@@ -42,7 +42,11 @@ trajectory.hdf5
         └── timestamp/  (T,) int64
 ```
 
-## 与 TLabel Schema V2 的映射
+## 与 TLabel 内部模型的映射
+
+> 下表映射的是适配器的内部模型 `TLabelSchemaV2`（14 维）。`export()` 时由
+> `tlabel/v3/migrate.py` 转成 V3.0 结构：`force_magnitude` → `normal_force`，
+> `confidence` / `compliance_level` 转为弃用记录。
 
 | TLabel 字段 | 映射来源 | 合规等级 |
 |------------|----------|----------|

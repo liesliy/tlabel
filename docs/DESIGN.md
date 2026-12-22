@@ -2,7 +2,7 @@
 
 > ⚠️ **本文档描述的是 V2.1（14 维 + L1-L4 合规分层）的设计。Schema 部分已被 V3.0 取代，不再是权威。**
 >
-> **当前权威定义**：`牛宿科技/TLabel标准_v3.0_唯一正本.md`（v3.0.0，159 条）。两者冲突时以正本为准（正本 TL-13-3：与规范矛盾的设计文档必须更正或撤回）。
+> **当前权威定义**：[规范 v3.0](spec/tlabel-spec-v3.md)（TLabel-SPEC-3.0.0）。两者冲突时以规范为准——与规范矛盾的设计文档必须更正或撤回。
 >
 > **本文档仍然有效的部分**：第 1 章设计哲学（三层分离、TLabel 是/不是什么）、第 2 章架构分层、第 4 章适配器职责原则（「不支持填 null 不填 0」等）。
 >
@@ -109,7 +109,18 @@
 
 ---
 
-## 3. Schema 定义（Layer 1）— 14 维语义空间
+## 3. Schema 定义（Layer 1）— 14 维内部模型【已被 V3.0 取代】
+
+> **本章保留作历史对照，不是现行定义。** 现行字段定义见
+> [规范 v3.0 §5–6](spec/tlabel-spec-v3.md)：8 个核心字段 + 4 个可选扩展，三级符合性。
+>
+> 下表里的 `force_magnitude`、`confidence`、`compliance_level` 三个字段已弃用。
+> 力的对应关系是：V2 的 `force_magnitude` → V3 的 `normal_force`（两者都是法向分量），
+> V2 的 `force_vector` → V3 的 `force_vector`。V3 把这两者当作两个独立字段，各自声明。
+> （`force_magnitude` 早期实现曾按模长 ‖F‖ 计算，是 bug，已修正为取 z 分量，见 P9/T0-7。）
+>
+> 这套 14 维结构在代码里仍然存在（`tlabel/core/schema.py` 的 `TLabelSchemaV2`），
+> 是适配器的**内部模型**；`export()` 时由 `tlabel/v3/migrate.py` 转成 V3 结构。
 
 ### 3.1 维度总览
 
@@ -259,12 +270,11 @@ class SensorAdapterBase:
   - `null` 表示"传感器不支持此字段"
   - 这是 PaXini 7维为0 的根本修复
 
-- **每个 Adapter 自动标注 compliance_level**
-  - Adapter 根据自身传感器物理能力自动设定 L1-L4
-  - GelSight：L2-L3（视触觉可合成3D力，但需标定）
-  - PaXini：L2（只有法向力标量）
-  - BioTac：L4（有温度、振动频谱、3D力）
-  - 它们输出同一个 Schema，只是 compliance_level 不同
+- **Adapter 不声明合规等级**
+  - V2.1 时代由 Adapter 按传感器能力自评 L1-L4，V3.0 已取消这个做法
+  - V3.0 的等级（structural / core / extended）由校验器根据记录自身的
+    `capabilities` 与 `field_status` 算出，不由生产者声明（TL-10.2-4）
+  - Adapter 只负责如实写下「测到什么、测不到什么」；等级是算出来的结果，不是输入
 
 - **Adapter 不输出 flat vector**
   - 输出是结构化字典，不是 18 维 numpy array

@@ -1,5 +1,5 @@
 """
-适配器抽象基类 — v0.17.0 Schema V2 迁移
+适配器抽象基类
 
 两个基类：
 - DataAdapterBase: 数据集适配器，解析离线数据文件
@@ -7,7 +7,24 @@
 
 v0.15及之前版本使用统一的BaseAdapter，v0.16起拆分为两个专用基类，
 为第三方贡献机制提供更清晰的接口契约。
-v0.17起新增 extract_schema() 方法，支持14维Schema V2输出。
+
+## 内部模型与对外契约
+
+适配器产出的是 TLabelSchemaV2 —— 14 维内部标注结构，保留细粒度语义
+（含 force_magnitude、confidence 等 V3 已弃用的字段）。
+
+对外序列化契约是 TLabel V3.0：8 个核心字段 + 4 个可选扩展。export() 时
+由 tlabel.v3.migrate 转换。字段对应关系里最容易搞错的是力：
+
+- V2 的 ``force_magnitude`` → V3 的 ``normal_force``，两者都是**法向分量**
+- V2 的 ``force_vector``   → V3 的 ``force_vector``，三维矢量，同名同义
+- V3 的 ``normal_force`` 与 ``force_vector`` 是**两个独立字段**，都要各自声明
+
+注意 ``force_magnitude`` 早期实现曾按模长 ‖F‖=√(Fx²+Fy²+Fz²) 计算，那是
+bug：只要有切向分量，模长就严格大于法向分量，而这个偏大的数看起来永远合理，
+下游无从察觉。已修正为取 z 分量（P9/T0-7）。
+
+写适配器只需关心 14 维内部结构；下游拿到的是 V3 结构。
 """
 
 from abc import ABC, abstractmethod
@@ -30,8 +47,8 @@ class DataAdapterBase(ABC):
     实现步骤：
     1. 继承DataAdapterBase
     2. 实现name、supported_extensions、load()、get_capabilities()、get_sensor_info()
-    3. 实现 extract_schema() 将原始数据转换为14维Schema V2格式
-    4. 在load()中将原始数据转换为TLabelData（14维Schema V2格式）
+    3. 实现 extract_schema() 将原始数据转换为 TLabelSchemaV2（14 维内部结构）
+    4. 在 load() 中将原始数据转换为 TLabelData
     5. 使用@register_adapter注册到适配器表
     """
 
@@ -52,16 +69,16 @@ class DataAdapterBase(ABC):
 
     @abstractmethod
     def extract_schema(self, raw_frame_data) -> TLabelSchemaV2:
-        """将原始数据帧转换为 TLabel Schema V2（14维结构化触觉语义标注）
+        """将原始数据帧转换为 TLabelSchemaV2（14 维内部标注结构）
 
-        子类必须实现此方法，将传感器/数据集的原始数据映射到14维Schema V2。
+        子类必须实现此方法，将传感器/数据集的原始数据映射到 TLabelSchemaV2。
         不能填的字段填 None，compliance_level 使用 self.default_compliance_level。
 
         参数:
             raw_frame_data: 原始数据帧（格式由子类定义，通常为dict或SDK对象）
 
         返回:
-            TLabelSchemaV2 — 14维结构化触觉语义标注
+            TLabelSchemaV2 — 14 维内部标注结构
         """
         pass
 
@@ -72,9 +89,9 @@ class DataAdapterBase(ABC):
         """
         加载数据文件，转换为TLabelData
 
-        .. deprecated::
-            load() 内部产出仍使用22维tlabel_v2 dict，将在后续版本迁移为
-            Schema V2。新增 extract_schema() 为推荐接口。
+        .. note::
+            实现应通过 extract_schema() 产出 TLabelSchemaV2；load() 负责
+            把它组装成 TLabelData。
 
         参数:
             file_path: 数据文件路径
@@ -82,7 +99,7 @@ class DataAdapterBase(ABC):
             **kwargs: 适配器特有参数
 
         返回:
-            TLabelData — 统一标注容器，包含14维Schema V2特征
+            TLabelData — 统一标注容器，帧数据为 TLabelSchemaV2
         """
         pass
 
@@ -106,7 +123,7 @@ class DataAdapterBase(ABC):
 
     @abstractmethod
     def get_capabilities(self) -> Dict[str, bool]:
-        """返回该数据源的14维能力声明
+        """返回该数据源的能力声明（覆盖 14 维内部字段）
 
         返回格式示例:
             {
@@ -298,7 +315,7 @@ class SensorAdapterBase(ABC):
     实现步骤：
     1. 继承SensorAdapterBase
     2. 实现name、supported_extensions、load()、get_capabilities()、get_sensor_info()
-    3. 实现 extract_schema() 将原始数据转换为14维Schema V2格式
+    3. 实现 extract_schema() 将原始数据转换为 TLabelSchemaV2（14 维内部结构）
     4. 实现connect()、stream_frames()、disconnect()实时数据流接口
     5. 使用@register_adapter注册到适配器表
 
@@ -326,16 +343,16 @@ class SensorAdapterBase(ABC):
 
     @abstractmethod
     def extract_schema(self, raw_frame_data) -> TLabelSchemaV2:
-        """将原始数据帧转换为 TLabel Schema V2（14维结构化触觉语义标注）
+        """将原始数据帧转换为 TLabelSchemaV2（14 维内部标注结构）
 
-        子类必须实现此方法，将传感器的原始数据映射到14维Schema V2。
+        子类必须实现此方法，将传感器的原始数据映射到 TLabelSchemaV2。
         不能填的字段填 None，compliance_level 使用 self.default_compliance_level。
 
         参数:
             raw_frame_data: 原始数据帧（格式由子类定义，通常为SDK TactileFrame对象或dict）
 
         返回:
-            TLabelSchemaV2 — 14维结构化触觉语义标注
+            TLabelSchemaV2 — 14 维内部标注结构
         """
         pass
 
@@ -349,9 +366,9 @@ class SensorAdapterBase(ABC):
         对于传感器适配器，这个方法用于处理录制好的数据文件。
         实时采集请使用stream_frames()接口。
 
-        .. deprecated::
-            load() 内部产出仍使用22维tlabel_v2 dict，将在后续版本迁移为
-            Schema V2。新增 extract_schema() 为推荐接口。
+        .. note::
+            实现应通过 extract_schema() 产出 TLabelSchemaV2；load() 负责
+            把它组装成 TLabelData。
 
         参数:
             file_path: 数据文件路径
@@ -365,7 +382,7 @@ class SensorAdapterBase(ABC):
 
     @abstractmethod
     def get_capabilities(self) -> Dict[str, bool]:
-        """返回该传感器的14维能力声明"""
+        """返回该传感器的能力声明（覆盖 14 维内部字段）"""
         pass
 
     @abstractmethod

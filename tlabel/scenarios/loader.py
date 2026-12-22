@@ -6,7 +6,7 @@ primitive / 事件」，让使用者在标注前有一份可校验的场景基�
 
 设计原则：
 - 模板以 YAML 声明式定义，存放于 tlabel/scenarios/<id>.yaml
-- 所有字段名 / primitive 名 / 事件类型必须与代码中的 Schema V2 与
+- 所有字段名 / primitive 名 / 事件类型必须与代码中的 V2.1 内部结构 与
   taxonomy 严格一致，加载时自动校验，避免模板与代码漂移
 - 只做声明与校验，不做 primitive 推断（TLabel 定位为统一标注格式标准）
 
@@ -55,7 +55,7 @@ CONSTRAINT_KEYS = (
     "recommended_optional",
 )
 
-# 合法的 schema 字段名集合（14 维 Schema V2）
+# 合法的 schema 字段名集合（14 维 V2.1 内部结构）
 VALID_SCHEMA_FIELDS = set(SCHEMA_V2_FIELD_NAMES)
 
 # 合法的 primitive 名集合（内置 22 种）
@@ -77,7 +77,7 @@ class ScenarioTemplate:
         name: 用户可见名称
         description: 场景说明
         adapters: 适用适配器名称列表（须为已注册适配器）
-        schema_fields: 关注的 Schema V2 (14维) 字段名列表
+        schema_fields: 关注的 V2.1 内部结构 (14 维) 字段名列表
         primitives: 期望的 primitive 集合（须在内置 22 种中）
         events: 期望的触觉事件类型集合（须为 6 种预设之一）
         min_compliance_level: 最低合规等级要求（L1-L4）
@@ -207,7 +207,7 @@ def validate_template_data(data: Dict[str, Any],
     检查项：
       - 必需键是否齐全，类型是否正确
       - id 是否与文件名（expected_id）一致
-      - schema_fields 是否为 Schema V2 (14维) 字段名
+      - schema_fields 是否为 V2.1 内部结构 (14 维) 字段名
       - primitives 是否为内置 22 种 primitive
       - events 是否为 6 种预设事件类型
       - min_compliance_level 是否为 L1-L4
@@ -259,7 +259,7 @@ def validate_template_data(data: Dict[str, Any],
         for fld in schema_fields:
             if not isinstance(fld, str) or fld not in VALID_SCHEMA_FIELDS:
                 errors.append(
-                    f"未知 schema 字段 '{fld}'（不在 Schema V2 14维中）"
+                    f"未知 schema 字段 '{fld}'（不在 V2.1 内部结构 14 维中）"
                 )
 
     # 5. primitives 合法性

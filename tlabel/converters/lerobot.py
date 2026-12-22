@@ -1,7 +1,7 @@
 """
 LeRobot ↔ TLabel 双向转换器
 
-v0.17 Breaking Change: 只使用 Schema V2 (14维) 格式。
+v0.17 Breaking Change: 只使用 V2.1 内部结构 (14 维) 格式。
 
 用法:
     # LeRobot → TLabel
@@ -62,7 +62,7 @@ def lerobot_to_tlabel(
     tactile_field: str = "observation.tactile",
     output_format: str = "tlabel"
 ) -> TLabelData:
-    """从 LeRobot Parquet 文件加载触觉数据，转换为 TLabelData（Schema V2）"""
+    """从 LeRobot Parquet 文件加载触觉数据，转换为 TLabelData"""
     path = Path(lerobot_path)
     
     # 1. 读取 meta/info.json
@@ -104,7 +104,7 @@ def lerobot_to_tlabel(
         else:
             tact_array = np.array([float(tact)])
         
-        # 构建 Schema V2
+        # 构建 V2.1 内部结构
         feature_names = meta.get("features", {}).get(tactile_field, {}).get("feature_names", [])
         schema_v2 = TLabelSchemaV2()  # 默认值
         
@@ -147,7 +147,7 @@ def lerobot_to_tlabel(
         "task": meta.get("task", ""),
     }
     
-    # LeRobot 的 feature 名可能来自任意 parquet 列，不保证落在 Schema V2 的
+    # LeRobot 的 feature 名可能来自任意 parquet 列，不保证落在 V2.1 内部结构 的
     # 13 个能力键内，因此只保留合法交集（v0.23.3 起）。
     capabilities = filter_capabilities(
         {name: True for name in feature_names} if feature_names else {}
@@ -171,7 +171,7 @@ def tlabel_to_lerobot(
     image_shape: Optional[tuple] = None,
     adapter: Optional[object] = None,
 ):
-    """将 TLabel 标注写回 LeRobot Parquet 文件（Schema V2 格式）
+    """将 TLabel 标注写回 LeRobot Parquet 文件（V2.1 内部结构）
 
     参数:
         tlabel_path: TLabel JSON 文件路径，**或直接传 ``TLabelData`` 实例**。

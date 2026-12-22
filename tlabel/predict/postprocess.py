@@ -12,7 +12,7 @@
   - Phase转移只允许合法路径，禁止跳跃(如 idle→slip)
 
 v0.17 Breaking Change:
-  - 移除 deformation_magnitude 回退，只使用 object_deformation (Schema V2)
+  - 移除 deformation_magnitude 回退，只使用 object_deformation (V2.1 内部结构)
 """
 
 import math
@@ -73,7 +73,7 @@ PHASE_EMISSIONS = {
 
 
 def _log_emission_prob(phase, contact, force, slip, deform):
-    """计算 HMM 发射概率 (对数空间)。参数 deform 对应 object_deformation (Schema V2)。"""
+    """计算 HMM 发射概率 (对数空间)。参数 deform 对应 object_deformation (V2.1 内部结构)。"""
     expected = PHASE_EMISSIONS.get(phase, (0.5, 0.5, 0.5, 0.5))
     sigma = 0.25
     log_prob = 0.0
@@ -299,7 +299,7 @@ class PhaseHMM:
         contact = frame_data.get("contact", 0.0)
         force = frame_data.get("force_magnitude", 0.0)
         slip = frame_data.get("slip_event", 0.0)
-        # object_deformation (Schema V2 only)
+        # object_deformation (V2.1 内部结构 only)
         deform = frame_data.get("object_deformation", 0.0)
         return _log_emission_prob(phase, contact, force, slip, deform)
 
