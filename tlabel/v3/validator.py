@@ -149,7 +149,30 @@ class _Ctx:
             if isinstance(f, dict) and "frame_id" in f:
                 self.frames[f["frame_id"]] = f
         self.capabilities: Dict[str, Any] = dataset.get("capabilities") or {}
+        self.instances: Dict[str, Dict[str, Any]] = {
+            inst["instance_id"]: inst
+            for inst in dataset.get("instances") or []
+            if isinstance(inst, dict) and inst.get("instance_id")
+        }
         self.migration: Optional[Dict[str, Any]] = dataset.get("migration")
+
+    def caps_for(self, instance_id: Optional[str]) -> Dict[str, Any]:
+        """取某实例的能力声明（TL-9.6-3）。
+
+        实例声明了自己的 `capabilities` 就用它，没声明则继承数据集级——
+        规范 `instances` 结构表原文：「省略时继承数据集级」。
+
+        不按实例解析的后果很具体：两个手指共用一个数据集级能力表时，
+        只要其中一个没有某能力，另一个有该能力的帧会被按「没有」判——
+        或者反过来，把不该出现的值放行。能力是实例属性，不是数据集属性。
+        """
+        if instance_id:
+            inst = self.instances.get(instance_id)
+            if isinstance(inst, dict):
+                own = inst.get("capabilities")
+                if isinstance(own, dict):
+                    return own
+        return self.capabilities
 
     def err(self, code: str, clause: str, path: str, msg: str,
             value: Any = None) -> None:
@@ -335,7 +358,9 @@ def _check_syntax(ctx: _Ctx, path: str, frame: Dict[str, Any]) -> None:
 
 def _check_capability_consistency(ctx: _Ctx, path: str, frame: Dict[str, Any]) -> None:
     status = frame.get("field_status") or {}
-    caps = ctx.capabilities
+    # TL-9.6-3：能力按帧所属实例解析，不按数据集。两个实例共用一个数据集级
+    # 能力表时，只要有一个实例声明了自己的能力，这一帧就该按它所属实例判。
+    caps = ctx.caps_for(frame.get("instance_id"))
 
     for name in S.CORE_FIELDS:
         if name not in frame:
@@ -810,7 +835,26 @@ def _check_normal_force_semantics(ctx: _Ctx, path: str, frame: Dict[str, Any]) -
         return
 
     if ref == "sensor_surface_nominal":
-        _verify_projection(ctx, fpath, frame, _nominal_normal(ctx, frame), value)
+        n = _nominal_normal(ctx, frame)
+        # TL-8.3-2：声明「法向 = 传感器表面名义法向」，就必须有一个轴担这个
+        # 名义。规范原文是「MAY declare one axis as nominal_surface_normal」，
+        # 没有限定必须是 z 轴——所以这里按「任一轴」判定，不按检查清单里
+        # 「z 轴」那句简化描述判定，免得把合法的 x/y 轴声明判成错误。
+        # 坐标系本身缺失或维度不对时，根因已由 TL-8.1-1 / TL-8.1-3 报出，
+        # 这里不再追加第二条。
+        if n is None:
+            fid = frame.get("force_vector_frame")
+            spec = ctx.frames.get(fid) if fid else None
+            if spec and spec.get("dimension") == 3:
+                axes = spec.get("axes") or {}
+                if not any(v == "nominal_surface_normal" for v in axes.values()):
+                    ctx.warn(
+                        "NOMINAL_NORMAL_NOT_DECLARED", "TL-8.3-2", fpath,
+                        f"normal_reference 声明为 sensor_surface_nominal，但坐标系 "
+                        f"{fid} 没有把任何轴标为 nominal_surface_normal；"
+                        f"法向方向无法从数据中复算",
+                    )
+        _verify_projection(ctx, fpath, frame, n, value)
         return
 
     if ref != "contact_interface_local":
@@ -1091,6 +1135,24 @@ def _check_extensions(ctx: _Ctx, path: str, frame: Dict[str, Any], level: str) -
     """
     if level != "extended":
         return
+
+    # TL-9.5-4：`raw_sensor_values` 只放原始读数，派生量不得混进来。
+    # 判据取「键名与标准字段同名」——原始容器里出现 `normal_force`、
+    # `slip_event` 这类键，说明生产者把结构化语义塞进了原始容器，
+    # 下游按标准字段读会读不到，按原始容器读又会拿到已加工的值。
+    # 不做子串匹配：`slip_velocity_normalized` 是归一化坐标，属于原始读数
+    # 的合法写法，含核心字段名不等于它就是那个字段。
+    raw = frame.get("raw_sensor_values")
+    if isinstance(raw, dict):
+        for key in raw:
+            if key in S.ALL_FIELDS:
+                ctx.err(
+                    "DERIVED_IN_RAW", "TL-9.5-4",
+                    f"{path}.raw_sensor_values.{key}",
+                    f"raw_sensor_values 只能放原始读数；{key} 是标准字段，"
+                    f"应写入对应字段而不是原始容器",
+                )
+
     ss = frame.get("sensor_specific")
     if not ss:
         return
@@ -1187,6 +1249,26 @@ def validate(dataset: Dict[str, Any], level: str = "core") -> Report:
                 "KEY_MISSING", "TL-7.1-1", f"capabilities.{name}",
                 f"capabilities 未声明核心字段 {name} 的能力",
             )
+
+    # TL-9.6-3：实例声明了自己的能力表，这张表就必须是完整的。
+    # 写一半的实例能力表，剩下的一半会静默继承数据集级——而数据集级描述的
+    # 是「这台设备」的能力，不是「这个实例」的。缺的键既不能当 false 也不能
+    # 当 true，只能报出来。不声明 capabilities 的实例不受这条约束：继承合法，
+    # 也是绝大多数多实例数据集的实际写法。
+    for idx, inst in enumerate(dataset.get("instances") or []):
+        if not isinstance(inst, dict):
+            continue
+        own = inst.get("capabilities")
+        if not isinstance(own, dict):
+            continue
+        for name in S.CORE_FIELDS:
+            if name not in own:
+                ctx.err(
+                    "KEY_MISSING", "TL-7.1-1",
+                    f"instances[{idx}].capabilities.{name}",
+                    f"实例 {inst.get('instance_id')!r} 声明了 capabilities，"
+                    f"但未声明核心字段 {name} 的能力",
+                )
 
     # 数据集级：不得用数据集级元数据改变字段单位（TL-4.2-2）。
     # V2 的 `contact_centroid` 允许「像素或 mm」，下游每次都要问「这个 310 是什么」；

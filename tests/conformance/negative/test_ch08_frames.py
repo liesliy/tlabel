@@ -220,6 +220,52 @@ def test_nominal_normal_used_as_local_contact_normal_is_rejected():
     assert any(f.outcome == "error" for f in report.findings)
 
 
+def test_nominal_reference_without_nominal_axis_warns():
+    """TL-8.3-2：声明「法向 = 表面名义法向」，坐标系里却没有轴担这个名义。
+
+    数据本身没算错，所以是 warning 不是 error——但法向方向从此无法从数据
+    复算，`normal_force` 与 `force_vector` 之间失去了可对照的桥。
+    """
+    ds = _ds_with(frames=[_frame_variant(axes={
+        "x": "tangential_1", "y": "tangential_2", "z": "tangential_1",
+    }), SURFACE_2D])
+    rep = run(base_frame(), dataset=ds)
+    hit = [f for f in rep.findings if f.clause == "TL-8.3-2"]
+    assert hit, (
+        f"期望命中 TL-8.3-2，实际：{[(f.code, f.clause) for f in rep.findings]}"
+    )
+    assert hit[0].outcome == "warning", (
+        f"TL-8.3-2 应为 warning，实际 {hit[0].outcome}"
+    )
+
+
+def test_nominal_normal_on_non_z_axis_is_not_flagged():
+    """TL-8.3-2 的边界：名义法向声明在 x 轴上，不报 8.3-2。
+
+    规范原文是「MAY declare one axis as nominal_surface_normal」，没有限定
+    必须是 z 轴。检查清单里「z 轴标为」那句是简化描述，照它实现会把合法的
+    x/y 轴声明判成违规。
+    这里只断言不出现 8.3-2——名义法向换到 x 轴后 `|F·n|` 变成 0.42，与
+    `normal_force: 3.10` 确实对不上，那个错该报，与本条无关。
+    """
+    ds = _ds_with(frames=[_frame_variant(axes={
+        "x": "nominal_surface_normal", "y": "tangential_2", "z": "tangential_1",
+    }), SURFACE_2D])
+    rep = run(base_frame(), dataset=ds)
+    assert not [f for f in rep.findings if f.clause == "TL-8.3-2"]
+
+
+def test_undeclared_frame_does_not_double_report_as_nominal_missing():
+    """坐标系没声明时，根因是 TL-8.1-1，不再追加 TL-8.3-2。
+
+    一个根因报一次。两条都报，第三方会以为「坐标系没声明」和「法向没声明」
+    是两个独立的毛病。
+    """
+    rep = run(base_frame(force_vector_frame="ghost_frame"))
+    assert [f for f in rep.findings if f.clause == "TL-8.1-1"]
+    assert not [f for f in rep.findings if f.clause == "TL-8.3-2"]
+
+
 # ─────────────────────────────────────────────────────────────
 # 8.4 变换
 # ─────────────────────────────────────────────────────────────

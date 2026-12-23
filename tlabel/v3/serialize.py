@@ -737,7 +737,31 @@ def from_tlabel_data(
     if ref_frames:
         dataset["frames_of_reference"] = list(ref_frames)
     if instances:
-        dataset["instances"] = list(instances)
+        # 实例级能力表也要走一遍 V3 规范化（TL-9.6-3 / TL-7.1-1）。
+        # 适配器给的是 V2.1 的 13 键稀疏表，直接透传会让实例的能力声明缺
+        # V3 核心字段，而数据集级已经规范化过——同一个数据集里两套口径，
+        # 下游按实例读会读不到，按数据集读又拿不到实例差异。
+        norm_instances: List[Dict[str, Any]] = []
+        for inst in instances:
+            if not isinstance(inst, dict):
+                norm_instances.append(inst)
+                continue
+            item = dict(inst)
+            own = item.get("capabilities")
+            if isinstance(own, dict):
+                mapped, inst_notes = _map_capabilities(own)
+                iid = item.get("instance_id")
+                # 按该实例自己的帧推断能力；实例没有帧时退回全量帧——
+                # 空实例的能力只能按数据集整体情况说，总比缺键好。
+                inst_frames = [
+                    f for f in frames
+                    if str(getattr(f, "instance_id", None)) == str(iid)
+                ]
+                _fill_core_capabilities(mapped, inst_frames or frames, inst_notes)
+                item["capabilities"] = mapped
+                notes.extend(f"instances[{iid}].{n}" for n in inst_notes)
+            norm_instances.append(item)
+        dataset["instances"] = norm_instances
     if deduped:
         dataset["notes"] = deduped
 

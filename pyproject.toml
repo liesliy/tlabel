@@ -67,3 +67,8 @@ tlabel = ["demo_data/*.json", "scenarios/*.yaml"]
 # ModuleNotFoundError: No module named 'adapter'，让整轮测试中断。
 # 模板自身怎么测，见 contrib/adapter-template/README.md。
 testpaths = ["tests"]
+# Make a bare pytest run import the repository source rather than an
+# installed copy of the package. Without this line, editing anything under
+# tlabel/ and running pytest still tests the installed wheel: everything
+# passes and the edit never executes.
+pythonpath = ["."]
